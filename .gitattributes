@@ -1,0 +1,9 @@
+* text=auto eol=lf
+*.png binary
+*.wav binary
+*.ttf binary
+*.otf binary
+source/micro/** linguist-vendored
+source/stb_image.h linguist-vendored
+source/minimp3.h linguist-vendored
+source/qrcodegen.* linguist-vendored

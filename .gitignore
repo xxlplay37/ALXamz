@@ -1,0 +1,16 @@
+# Fichiers produits par ./build.sh
+/out/
+/romfs/fonts/
+*.elf
+*.smdh
+*.cia
+*.3dsx
+*.map
+
+# Données personnelles : config.json contient le jeton du compte Amazon
+config.json
+log.txt
+log_prev.txt
+reglages.txt
+minuteurs.txt
+raccourcis.txt
