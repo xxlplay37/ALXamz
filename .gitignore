@@ -6,7 +6,8 @@
 *.cia
 *.3dsx
 *.map
-
+*.jpg
+*.png 
 # Données personnelles : ces fichiers contiennent les jetons des comptes Amazon
 config.json
 /comptes/
