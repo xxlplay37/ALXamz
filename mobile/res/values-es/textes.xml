@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="titre">Vincula tu PC</string>
+    <string name="aide">En el PC: Ajustes, activa Mando a distancia y luego Vincular un móvil.</string>
+    <string name="chercher">Buscar el PC</string>
+    <string name="adresse">Escribir la dirección del PC</string>
+    <string name="ou">Aparece en el PC, en «Vincular un móvil».</string>
+    <string name="relier">Vincular</string>
+    <string name="annuler">Cancelar</string>
+    <string name="cherche">Buscando el PC en el Wi-Fi…</string>
+    <string name="absent">PC no encontrado.\n\n1. En el PC: Ajustes, activa Mando a distancia.\n2. En «Vincular un móvil», pulsa «Desbloquear el firewall».\n3. Conecta el móvil al mismo Wi-Fi (ni red de invitados ni VPN).</string>
+    <string name="faux">Dirección incorrecta. Se parece a 192.168.1.20.</string>
+    <string name="remplacer">¿Reemplazar el PC ya vinculado por este?</string>
+    <string name="oui">Reemplazar</string>
+    <string name="plusieurs">¿Qué PC?</string>
+</resources>

@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="titre">PC verbinden</string>
+    <string name="aide">Am PC: Einstellungen, Fernbedienung einschalten, dann Handy verbinden.</string>
+    <string name="chercher">PC suchen</string>
+    <string name="adresse">PC-Adresse eingeben</string>
+    <string name="ou">Sie steht am PC unter „Handy verbinden“.</string>
+    <string name="relier">Verbinden</string>
+    <string name="annuler">Abbrechen</string>
+    <string name="cherche">PC wird im WLAN gesucht…</string>
+    <string name="absent">PC nicht gefunden.\n\n1. Am PC: Einstellungen, Fernbedienung einschalten.\n2. Unter „Handy verbinden“ auf „Firewall freigeben“ klicken.\n3. Handy ins selbe WLAN bringen (kein Gastnetz, kein VPN).</string>
+    <string name="faux">Falsche Adresse. Sie sieht aus wie 192.168.1.20.</string>
+    <string name="remplacer">Den schon verbundenen PC durch diesen ersetzen?</string>
+    <string name="oui">Ersetzen</string>
+    <string name="plusieurs">Welcher PC?</string>
+</resources>

@@ -1,6 +1,7 @@
 // Fenêtre SDL et imitation de la console : verrous, threads, boutons, clavier.
 #include "3ds.h"
 #include "gfx.h"
+#include "lang.h"
 #include "gfx_pc.h"
 #include "log.h"
 #include "mic.h"
@@ -204,10 +205,10 @@ static void shellMessage(UINT m, WPARAM w, LPARAM l)
     else if (m == TRAY_MSG && (l == WM_LBUTTONUP || l == NIN_BALLOONUSERCLICK)) show();
     else if (m == TRAY_MSG && l == WM_RBUTTONUP) {
         HMENU h = CreatePopupMenu();
-        AppendMenuW(h, MF_STRING, 1, L"Ouvrir ALXamz");
-        AppendMenuW(h, MF_STRING, 2, L"Parler à Alexa\tCtrl+Alt+Espace");
+        AppendMenuW(h, MF_STRING, 1, wide(lang::tr("Ouvrir ALXamz")).c_str());
+        AppendMenuW(h, MF_STRING, 2, (wide(lang::tr("Parler à Alexa")) + L"\tCtrl+Alt+Espace").c_str());
         AppendMenuW(h, MF_SEPARATOR, 0, nullptr);
-        AppendMenuW(h, MF_STRING, 3, L"Quitter");
+        AppendMenuW(h, MF_STRING, 3, wide(lang::tr("Quitter")).c_str());
         POINT p;
         GetCursorPos(&p);
         SetForegroundWindow(s_hwnd);  // sinon le menu ne se referme pas quand on clique ailleurs
@@ -239,8 +240,8 @@ void notify(const std::string& title, const std::string& text)
     NOTIFYICONDATAW n = s_tray;
     n.uFlags = NIF_INFO;
     n.dwInfoFlags = NIIF_USER | NIIF_NOSOUND;
-    copy(n.szInfoTitle, 64, title);
-    copy(n.szInfo, 256, text);
+    copy(n.szInfoTitle, 64, lang::tr(title));
+    copy(n.szInfo, 256, lang::tr(text));
     Shell_NotifyIconW(NIM_MODIFY, &n);
     if (!focused()) SDL_FlashWindow(s_win, SDL_FLASH_BRIEFLY);
 #else
@@ -250,6 +251,7 @@ void notify(const std::string& title, const std::string& text)
 }
 std::string takeDropped() { return std::exchange(s_dropped, std::string()); }
 
+static float s_zoom = 1;
 static void layout()
 {
     int w = 1, h = 1;
@@ -259,10 +261,34 @@ static void layout()
 #ifndef _WIN32
     dpi = getenv("ALX_SCALE") ? 96 * (float)atof(getenv("ALX_SCALE")) : 96;
 #endif
-    const float k = std::min(4.0f, std::max(1.0f, std::floor(dpi / 96 * 4 + 0.5f) / 4));
+    const float k = std::min(4.0f, std::max(1.0f, std::floor(dpi / 96 * 4 + 0.5f) / 4)) * s_zoom;
     gfx::resize(std::max(1, w), std::max(1, h), k);
     if (s_tex) SDL_DestroyTexture(s_tex);
     s_tex = SDL_CreateTexture(s_ren, SDL_PIXELFORMAT_ABGR8888, SDL_TEXTUREACCESS_STREAMING, gfx::surface.w, gfx::surface.h);
+}
+
+void copy(const std::string& text) { SDL_SetClipboardText(text.c_str()); }
+void setZoom(float z)
+{
+    if (z == s_zoom) return;
+    s_zoom = z;
+    if (s_ren) layout();
+}
+int systemLanguage()
+{
+    int l = lang::EN;
+    if (SDL_Locale* a = SDL_GetPreferredLocales()) {
+        if (a->language) {
+            static const char* const C[] = {"fr", "en", "es", "de", "it"};
+            for (int i = 0; i < lang::COUNT; i++)
+                if (!strcmp(a->language, C[i])) l = i;
+        }
+        SDL_free(a);
+    }
+#ifdef HOST_TEST
+    l = lang::FR;
+#endif
+    return l;
 }
 
 bool open(bool quiet)
@@ -301,6 +327,13 @@ void close()
     if (s_ren) SDL_DestroyRenderer(s_ren);
     if (s_win) SDL_DestroyWindow(s_win);
     SDL_Quit();
+}
+bool fullscreen() { return SDL_GetWindowFlags(s_win) & SDL_WINDOW_FULLSCREEN_DESKTOP; }
+void toggleFullscreen()
+{
+    SDL_SetWindowFullscreen(s_win, fullscreen() ? 0 : SDL_WINDOW_FULLSCREEN_DESKTOP);
+    s_held = 0;
+    layout();
 }
 void setTopmost(bool on) { SDL_SetWindowAlwaysOnTop(s_win, on ? SDL_TRUE : SDL_FALSE); }
 void setTheme(bool dark, uint32_t caption)
@@ -434,6 +467,7 @@ bool pump()
         case SDL_WINDOWEVENT:
             if (e.window.event == SDL_WINDOWEVENT_CLOSE) {
                 if (pcapp::background()) {
+                    if (fullscreen()) toggleFullscreen();
                     SDL_HideWindow(s_win);
                     if (!s_told) notify("ALXamz continue en arrière-plan", "Dis « Alexa », ou appuie sur Ctrl + Alt + Espace. Pour quitter : clic droit sur l'icône près de l'horloge.");
                     s_told = true;
@@ -444,6 +478,10 @@ bool pump()
             if (e.window.event == SDL_WINDOWEVENT_LEAVE && !(s_held & KEY_TOUCH)) s_out = true;
             break;
         case SDL_KEYDOWN: {
+            if (e.key.keysym.sym == SDLK_F11 || (e.key.keysym.sym == SDLK_RETURN && (e.key.keysym.mod & KMOD_ALT))) {
+                if (!e.key.repeat) toggleFullscreen();
+                break;
+            }
             if (s_edit && editKey(e.key.keysym)) break;
             const unsigned k = keyOf(e.key.keysym);
             if (!e.key.repeat || (k & (KEY_CPAD_LEFT | KEY_CPAD_RIGHT))) {
@@ -581,6 +619,12 @@ static void script()
     else if (c == "enter") { k.sym = SDLK_RETURN; if (s_edit) editKey(k); }
     else if (sscanf(c.c_str(), "type %299[^\n]", w) == 1) s_typed = w;
     else if (sscanf(c.c_str(), "drop %299[^\n]", w) == 1) s_dropped = w;
+    else if (c == "f11") {
+        SDL_Event x = {};
+        x.type = SDL_KEYDOWN;
+        x.key.keysym.sym = SDLK_F11;
+        SDL_PushEvent(&x);
+    }
     else if (c == "notype") s_typed.clear();
     else if (sscanf(c.c_str(), "shot %299s", w) == 1) stbi_write_png(w, gfx::surface.w, gfx::surface.h, 4, gfx::surface.px.data(), gfx::surface.w * 4);
     else if (c == "close") {
@@ -627,23 +671,27 @@ int swkbdInputText(SwkbdState* s, char* out, size_t n)
 namespace pcapp {
 static std::string s_mic;
 static bool s_top = false, s_back = false;
+static int s_size = 1;
+static const struct { const char* name; float k; } SIZES[] = {{"Petite", 0.9f}, {"Normale", 1}, {"Grande", 1.15f}, {"Très grande", 1.3f}};
 static void save()
 {
     if (FILE* f = fopen("pc.txt", "w")) {
-        fprintf(f, "%d\n%s\n%d\n", s_top, s_mic.c_str(), s_back);
+        fprintf(f, "%d\n%s\n%d\n%d\n", s_top, s_mic.c_str(), s_back, s_size);
         fclose(f);
     }
 }
 void loadOptions()
 {
     if (FILE* f = fopen("pc.txt", "r")) {
-        std::string v[3];  // premier plan, micro (peut être vide), arrière-plan
+        std::string v[4];  // premier plan, micro (peut être vide), arrière-plan, taille
         char l[300];
         for (auto& x : v)
             if (fgets(l, sizeof(l), f)) x = std::string(l, strcspn(l, "\r\n"));
         s_top = v[0] == "1";
         s_mic = v[1];
         s_back = v[2] == "1";
+        if (v[3].size() == 1 && v[3][0] >= '0' && v[3][0] <= '3') s_size = v[3][0] - '0';
+        window::setZoom(SIZES[s_size].k);
         fclose(f);
     }
 }
@@ -681,7 +729,7 @@ std::vector<std::pair<std::string, std::string>> rows()
     if (!s_asked) s_auto = autostart();
     s_asked = true;
     auto yes = [](bool b) { return std::string(b ? "Oui" : "Non"); };
-    return {{"Microphone", s_mic.empty() ? "Par défaut" : s_mic}, {"Toujours au premier plan", yes(s_top)}, {"Rester en arrière-plan", yes(s_back)}, {"Lancer avec Windows", yes(s_auto)}};
+    return {{"Microphone", s_mic.empty() ? "Par défaut" : s_mic}, {"Toujours au premier plan", yes(s_top)}, {"Rester en arrière-plan", yes(s_back)}, {"Lancer avec Windows", yes(s_auto)}, {"Taille de l'affichage", SIZES[s_size].name}};
 }
 void tap(int i)
 {
@@ -695,7 +743,8 @@ void tap(int i)
         mic::init();
     } else if (i == 1) window::setTopmost(s_top = !s_top);
     else if (i == 2) s_back = !s_back;
-    else s_auto = autostart(!s_auto);
+    else if (i == 3) s_auto = autostart(!s_auto);
+    else window::setZoom(SIZES[s_size = (s_size + 1) % 4].k);
     save();
 }
 }

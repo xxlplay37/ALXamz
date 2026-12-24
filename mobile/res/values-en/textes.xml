@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="titre">Pair your PC</string>
+    <string name="aide">On the PC: Settings, turn on Remote control, then Pair a phone.</string>
+    <string name="chercher">Find the PC</string>
+    <string name="adresse">Type the PC address</string>
+    <string name="ou">It is shown on the PC, in “Pair a phone”.</string>
+    <string name="relier">Pair</string>
+    <string name="annuler">Cancel</string>
+    <string name="cherche">Looking for the PC on Wi-Fi…</string>
+    <string name="absent">PC not found.\n\n1. On the PC: Settings, turn on Remote control.\n2. In “Pair a phone”, click “Unblock the firewall”.\n3. Put the phone on the same Wi-Fi (not the guest network, no VPN).</string>
+    <string name="faux">Wrong address. It looks like 192.168.1.20.</string>
+    <string name="remplacer">Replace the PC already paired with this one?</string>
+    <string name="oui">Replace</string>
+    <string name="plusieurs">Which PC?</string>
+</resources>

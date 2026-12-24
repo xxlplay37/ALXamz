@@ -148,6 +148,293 @@ int timerSeconds(const std::string& in)
     return has(s, TIMER) && !cancelsTimer(s) && !has(s, NOT_NEW) ? duration(words(s)) : 0;
 }
 
+std::string tidyNote(const std::string& in)
+{
+    std::string s = trim(in);
+    while (!s.empty() && strchr(" .,;:\"'", s[0])) s.erase(0, 1);
+    while (!s.empty() && strchr(" .,;:\"", s.back())) s.pop_back();
+    for (const char* q : {"«", "»", "“", "”"}) {
+        for (size_t p; (p = s.find(q)) != std::string::npos;) s.erase(p, strlen(q));
+        s = trim(s);
+    }
+    while (s.compare(0, 2, "\xC2\xA0") == 0) s.erase(0, 2);
+    if (!s.empty() && s[0] >= 'a' && s[0] <= 'z') s[0] -= 32;
+    else if (s.size() > 1 && (unsigned char)s[0] == 0xC3 && (unsigned char)s[1] >= 0xA0 && (unsigned char)s[1] != 0xB7) s[1] -= 0x20;  // é -> É
+    return s.size() > 300 ? s.substr(0, s.rfind(' ', 300)) : s;
+}
+bool wantsNote(const std::string& asked, std::string& text)
+{
+    std::string s = normalizeCommand(asked);
+    text.clear();
+    for (const char* p : {"s'il te plaît ", "s'il te plait ", "est-ce que tu peux ", "tu peux ", "peux-tu ", "je veux ", "je voudrais "})
+        if (s.compare(0, strlen(p), p) == 0) s = s.substr(strlen(p));
+    static const char* START[] = {"prends une note", "prend une note", "prends en note", "prend en note", "prends note", "prend note", "prendre une note", "ajoute une note", "ajouter une note", "crée une note", "créer une note", "créé une note", "fais une note", "écris une note",
+        "écrire une note", "mets une note", "enregistre une note", "sauvegarde une note", "nouvelle note", "note que ", "note de ", "note d'", "note : ", "note: ", "note, ", "ajoute à mes notes", "ajoute dans mes notes", "écris dans mes notes", "note dans mes notes"};
+    size_t n = 0;
+    for (const char* p : START)
+        if (s.compare(0, strlen(p), p) == 0) n = std::max(n, strlen(p));
+    if (!n) {  // « ajoute acheter du pain à mes notes »
+        for (const char* p : {"ajoute ", "note ", "mets ", "écris "})
+            for (const char* e : {" à mes notes", " dans mes notes", " en note", " aux notes"}) {
+                const size_t a = strlen(p), b = strlen(e);
+                if (s.size() > a + b && s.compare(0, a, p) == 0 && s.compare(s.size() - b, b, e) == 0) {
+                    text = tidyNote(s.substr(a, s.size() - a - b));
+                    return true;
+                }
+            }
+        return false;
+    }
+    if (n < s.size() && n > 0 && s[n - 1] != ' ' && s[n - 1] != '\'' && isalpha((unsigned char)s[n])) return false;  // « nouvelle notebook »
+    s = trim(s.substr(n));
+    for (bool again = true; again;) {
+        again = false;
+        for (const char* p : {":", ",", "que je dois ", "je dois ", "qui dit ", "qui s'appelle ", "disant ", "pour dire ", "avec ", "de penser à ", "que ", "qu'", "pour ", "de ", "d'"})
+            if (s.compare(0, strlen(p), p) == 0) {
+                s = trim(s.substr(strlen(p)));
+                again = true;
+                break;
+            }
+    }
+    text = tidyNote(s);
+    return true;
+}
+std::string noteInAnswer(const std::string& a)
+{
+    const std::string s = normalizeCommand(a);
+    if (s.find("note") == std::string::npos && s.find("noté") == std::string::npos) return "";
+    for (const char* p : {"j'ai noté", "c'est noté", "note ajoutée", "note créée", "note enregistrée", "j'ai créé la note", "j'ai ajouté la note", "j'ai enregistré la note", "voici ta note", "voici votre note", "noté"}) {
+        const size_t at = s.find(p);
+        if (at == std::string::npos) continue;
+        std::string x = trim(s.substr(at + strlen(p)));
+        if (x.empty() || (x[0] != ':' && x[0] != ',' && x.compare(0, 2, "«") != 0 && x[0] != '"')) continue;
+        x = tidyNote(x.substr(0, x.find(". ")));
+        if (x.size() > 1) return x;
+    }
+    return "";
+}
+bool asksForNote(const std::string& a)
+{
+    const std::string s = normalizeCommand(a);
+    return a.find('?') != std::string::npos && has(s, {"note"}) && has(s, {"que ", "quel", "quoi", "contenu", "dois-je", "veux", "voulez", "souhait"});
+}
+bool showsNotes(const std::string& q) { const std::string s = normalizeCommand(q); return has(s, {"mes notes"}) && has(s, {"montre", "lis", "affiche", "ouvre", "voir", "quelles"}); }
+// Mots sans accents, pour comparer des phrases dites ou tapées vite.
+static Words plain(const std::string& in)
+{
+    Words w = words(in);
+    for (auto& x : w) {
+        std::string o;
+        for (size_t i = 0; i < x.size(); i++) {
+            const unsigned char c = x[i], d = i + 1 < x.size() ? x[i + 1] : 0;
+            if (c == 0xC5 && d == 0x93) o += "oe";
+            else if (c == 0xC3 && d >= 0xA0) o += d <= 0xA5 ? 'a' : d == 0xA7 ? 'c' : d >= 0xA8 && d <= 0xAB ? 'e' : d >= 0xAC && d <= 0xAF ? 'i' : d >= 0xB2 && d <= 0xB6 ? 'o' : d >= 0xB9 && d <= 0xBC ? 'u' : '?';
+            else {
+                o += (char)c;
+                continue;
+            }
+            i++;
+        }
+        x = o;
+    }
+    return w;
+}
+static bool among(const std::string& w, std::initializer_list<const char*> l)
+{
+    for (auto k : l)
+        if (w == k) return true;
+    return false;
+}
+static bool isNote(const std::string& w) { return among(w, {"note", "notes", "not", "nots", "memo", "memos"}); }
+static bool isDrop(const std::string& w)
+{
+    for (auto k : {"suppr", "supr", "effac", "efac", "enlev", "retir", "annul", "oubli", "elimin", "detrui", "degag"})
+        if (w.compare(0, strlen(k), k) == 0 && w != "suppression") return true;
+    return among(w, {"jette", "jeter", "jete", "vire", "virer", "raye", "rayer", "barre", "barrer", "ote", "oter", "vide", "vider", "coche", "cocher", "delete"});
+}
+// Place dans la liste (la plus récente en premier) : 0, 1, 2... ; -2 : la plus ancienne ; -1 : ce n'est pas un rang.
+static int rankOf(const std::string& w)
+{
+    static const char* R[] = {"premiere", "deuxieme", "troisieme", "quatrieme", "cinquieme", "sixieme", "septieme", "huitieme", "neuvieme", "dixieme"};
+    for (int i = 0; i < 10; i++)
+        if (w == R[i]) return i;
+    return among(w, {"derniere", "recente"}) ? 0 : w == "seconde" ? 1 : among(w, {"ancienne", "vieille"}) ? -2 : -1;
+}
+static bool alike(const std::string& a, const std::string& b)  // « achète » et « acheter », « pain » et « pains »
+{
+    if (a == b) return true;
+    size_t n = 0;
+    while (n < a.size() && n < b.size() && a[n] == b[n]) n++;
+    return n >= 4 && n + 2 >= std::max(a.size(), b.size());
+}
+bool aboutNotes(const std::string& s)
+{
+    for (auto& w : plain(s))
+        if (isNote(w)) return true;
+    return false;
+}
+bool dropsNote(const std::string& asked, const std::vector<std::string>& notes, bool recent, std::vector<int>& which)
+{
+    which.clear();
+    const Words w = plain(asked);
+    size_t verb = w.size(), note = w.size();
+    for (size_t i = w.size(); i-- > 0;)
+        if (isNote(w[i])) note = i;
+    for (size_t i = 0; i < w.size() && verb == w.size(); i++)
+        if (isDrop(w[i]) || (w[i] == "besoin" && i && w[i - 1] == "plus")) verb = i;
+    if (verb == w.size()) return false;
+    const bool named = note < w.size();
+    if (w[verb] != "besoin") {
+        if (verb + 1 < w.size() && among(w[verb + 1], {"pas", "jamais"})) return false;  // « n'oublie pas ma note »
+        // Avant le verbe : une formule de politesse, ou la note elle-même (« ma note pain, supprime-la »).
+        bool polite = true;
+        size_t lead = 0;
+        while (lead < verb && among(w[lead], {"la", "ma", "mes", "les", "cette", "dans", "de"})) lead++;
+        for (size_t i = 0; i < verb; i++) {
+            if (among(w[i], {"ne", "n"})) return false;
+            polite = polite && among(w[i], {"s", "il", "te", "vous", "plait", "stp", "est", "ce", "que", "tu", "peux", "pouvez", "pourrais", "je", "veux", "voudrais", "j", "aimerais", "la", "le", "les", "ok", "maintenant", "et", "alors", "bon", "bien", "non", "faut", "me", "m", "moi"});
+        }
+        if (!polite && !(lead < verb && isNote(w[lead]))) return false;
+    }
+    // Ce qui désigne la note : tout le reste, sans les petits mots.
+    Words what;
+    bool all = false, pronoun = false, several = false;
+    for (size_t i = 0; i < w.size(); i++) {
+        if (among(w[i], {"sauf", "excepte"})) return named;  // trop risqué : la page s'ouvre, rien n'est effacé
+        if (among(w[i], {"oeil", "coup"})) return false;     // « jette un œil à mes notes »
+        if (i == verb) continue;
+        if (w[i] == "tout" && i + 2 < w.size() && w[i + 1] == "de" && w[i + 2] == "suite") {
+            i += 2;
+            continue;
+        }
+        if (among(w[i], {"toutes", "tous", "tout", "toute"}) && (!named || i < note)) {
+            all = true;
+            continue;
+        }
+        if (isNote(w[i])) {
+            several = several || (i == note && among(w[i], {"notes", "nots", "memos"}));
+            continue;
+        }
+        if (i > verb && among(w[i], {"la", "le", "ca", "cela", "celle"})) pronoun = true;
+        if (among(w[i], {"la", "le", "les", "l", "ma", "mes", "mon", "ta", "tes", "cette", "ce", "ces", "ca", "cela", "celle", "ci", "un", "une", "de", "du", "des", "d", "sur", "pour", "avec", "qui", "que", "qu", "dit", "disait", "parle",
+                "appelle", "appelee", "intitulee", "concernant", "s", "il", "te", "vous", "plait", "stp", "merci", "dans", "a", "au", "aux", "en", "et", "est", "j", "ai", "je", "n", "ne", "plus", "besoin", "tu", "peux", "pouvez", "pourrais",
+                "veux", "voudrais", "aimerais", "me", "m", "moi", "numero", "enregistree", "maintenant", "alexa", "ok", "alors", "bon", "bien", "non", "faut", "c", "y"}))
+            continue;
+        what.push_back(w[i]);
+    }
+    const int n = (int)notes.size();
+    if (!named) {
+        // Sans le mot « note » : seulement juste après en avoir parlé, ou si la phrase reprend exactement une note.
+        for (auto& x : w)
+            if (among(x, {"liste", "listes", "courses", "minuteur", "minuteurs", "minuterie", "timer", "alarme", "alarmes", "reveil", "rappel", "rappels", "playlist", "skill"})) return false;
+        if (all) return false;
+        if (what.empty()) {
+            if (!recent || !pronoun || !n) return false;
+            which = {0};
+            return true;
+        }
+    }
+    // « la deuxième note », « la note 2 », « les deux dernières notes »
+    if (named || recent) {
+        int rank = -1, count = 0;
+        bool only = !what.empty();
+        for (size_t i = 0; i < what.size();) {
+            size_t k = i;
+            const int r = rankOf(what[i]), v = r == -1 ? number(what, k) : -1;
+            if (r != -1) {
+                rank = what[i] == "derniere" && i && what[i - 1] == "avant" ? 1 : r;
+                i++;
+            } else if (v > 0) {
+                count = v;
+                i = k;
+            } else if (among(what[i], {"avant", "dernieres", "premieres", "recentes"})) i++;
+            else {
+                only = false;
+                break;
+            }
+        }
+        if (only) {
+            if (rank == -1 && !count) rank = 0;
+            if (count && several && rank == -1) {
+                for (int i = 0; i < count && i < n; i++) which.push_back(i);
+            } else {
+                const int at = rank == -2 ? n - 1 : rank >= 0 ? rank : count - 1;
+                if (at >= 0 && at < n) which.push_back(at);
+            }
+            return named || !which.empty();
+        }
+    }
+    if (what.empty()) {  // « supprime la note » : la dernière enregistrée ; « supprime mes notes » : toutes
+        for (int i = 0; i < n && (i == 0 || all || several); i++) which.push_back(i);
+        return true;
+    }
+    while (!what.empty() && rankOf(what[0]) != -1) what.erase(what.begin());  // « la dernière note sur le pain »
+    size_t best = 0;
+    for (int i = 0; i < n; i++) {
+        const Words x = plain(notes[i]);
+        size_t hits = 0;
+        for (auto& k : what)
+            for (auto& y : x)
+                if (alike(k, y)) {
+                    hits++;
+                    break;
+                }
+        if (!named) {  // la phrase entière doit être la note
+            Words rest(w.begin() + verb + 1, w.end());
+            if (rest == x) {
+                which = {i};
+                return true;
+            }
+        } else if (all) {
+            if (hits == what.size()) which.push_back(i);
+        } else if (hits * 2 > what.size() && hits > best) {
+            best = hits;
+            which = {i};
+        }
+    }
+    return named;
+}
+std::string reminderText(const std::string& q)
+{
+    const std::string s = normalizeCommand(q);
+    size_t p = std::string::npos;
+    for (const char* k : {"rappelle-moi ", "rappelle moi ", "rappel pour ", "rappel de ", "rappel d'", "rappelez-moi "}) {
+        const size_t at = s.find(k);
+        if (at != std::string::npos && p == std::string::npos) p = at + strlen(k);
+    }
+    if (p == std::string::npos) return "";
+    std::string x = trim(s.substr(p));
+    // La date peut venir avant (« dans 10 minutes de sortir le pain ») ou après.
+    if (has(x.substr(0, 5), {"dans ", "à ", "demai"})) {
+        const size_t d = std::min(x.find(" de "), std::min(x.find(" d'"), x.find(" que ")));
+        if (d == std::string::npos) return "";
+        x = trim(x.substr(d));
+    }
+    for (const char* k : {"de ", "d'", "que ", "qu'", "pour "})
+        if (x.compare(0, strlen(k), k) == 0) {
+            x = x.substr(strlen(k));
+            break;
+        }
+    for (size_t at = x.find(" dans "); at != std::string::npos; at = x.find(" dans ", at + 1))
+    {
+        const Words w = words(x.substr(at + 6));
+        size_t i = 0;
+        if (duration(w) > 0 && number(w, i) >= 0) {  // « dans le four » reste, « dans 10 minutes » part
+            x = x.substr(0, at);
+            break;
+        }
+    }
+    for (size_t at = x.find(" à "); at != std::string::npos; at = x.find(" à ", at + 1)) {
+        const Words w = words(x.substr(at + 4));
+        size_t i = 0;
+        if (!w.empty() && (number(w, i) >= 0 || w[0] == "midi" || w[0] == "minuit")) {
+            x = x.substr(0, at);
+            break;
+        }
+    }
+    for (const char* k : {" demain", " ce soir", " ce matin", " cet après-midi"}) x = x.substr(0, x.find(k));
+    x = tidyNote(x);
+    return x.size() > 80 ? "" : x;
+}
 int timerFromAnswer(const std::string& in, bool& sure)
 {
     std::string s = normalizeCommand(in);

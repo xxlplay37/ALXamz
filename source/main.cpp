@@ -24,6 +24,7 @@
 
 #include <3ds.h>
 #ifdef PC_APP
+#include "remote.h"
 #include "window.h"
 constexpr bool IS_PC = true;
 #else
@@ -113,6 +114,11 @@ struct Shared {
     std::string heard;        // phrase comprise par Alexa, pour remplacer « (message vocal) »
     std::vector<std::pair<long long, long long>> newTimers;  // échéance et durée, en ms
     std::vector<bool> newIsAlarm;
+    std::vector<std::string> newLabels;   // texte d'un rappel
+    std::vector<std::string> newNotes;    // notes dictées
+    std::vector<std::string> dropNotes;   // notes à supprimer
+    std::vector<std::string> notes;       // copie des notes, pour retrouver celle dont on parle
+    bool notesOpen = false;               // la page Notes est à l'écran
     bool cancelTimers = false, cards = true;
     std::vector<SavedProfile> profiles;  // comptes enregistrés
     int profile = 0, profilesVersion = 0;
@@ -137,6 +143,8 @@ void push(Job j)
     s_jobs.push_back(std::move(j));
     LightEvent_Signal(&s_wake);
 }
+std::atomic<bool> s_mute{false};  // réponses écrites seulement
+bool speak(const std::vector<std::string>& mp3) { return s_mute || audio::play(mp3); }
 void say(Bubble::Who w, const std::string& t)
 {
     Guard g;
@@ -171,13 +179,14 @@ void dropDoubles()
 }
 
 // left : temps restant à partir de `from`
-void startLocal(long long from, long long left, bool alarm)
+void startLocal(long long from, long long left, bool alarm, const std::string& label = "")
 {
     LOG("minuteur : %lld s, lance par la console", left / 1000);
     s_claims.push_back({from + left, left, platform::nowMs()});
     Guard g;
     s_state.newTimers.push_back({from + left, left});
-    s_state.newIsAlarm.push_back(alarm);
+    s_state.newIsAlarm.push_back(alarm || !label.empty());
+    s_state.newLabels.push_back(label);
 }
 
 void publish(Amazon& az)
@@ -382,7 +391,7 @@ bool listenIdle(Amazon& az)
         s_state.volume = volume;
     }
     deliver(r);
-    if (!r.mp3.empty()) audio::play(r.mp3);
+    if (!r.mp3.empty()) speak(r.mp3);
     if (!r.text.empty()) say(Bubble::Alexa, r.text);
     if (!r.mp3.empty() || r.expectSpeech) {
         follow(r);
@@ -443,7 +452,9 @@ void findTimer(Amazon& az, const std::string& asked, const std::string& answer)
         int now = (m->tm_hour * 60 + m->tm_min) * 60 + m->tm_sec;
         left = ((min * 60 - now + 86400) % 86400) * 1000LL;
     }
-    if (left > 0) startLocal(platform::nowMs(), left, !sec);
+    const std::string label = smart::reminderText(asked);
+    if (!sec && min < 0 && !label.empty() && (sec = smart::durationIn(asked))) left = sec * 1000LL;  // « rappelle-moi de... dans 10 minutes »
+    if (left > 0) startLocal(platform::nowMs(), left, !sec, label);
 }
 
 // Demande directe : la voix d'Alexa sort de la 3DS. false si Amazon n'a pas donné de réponse.
@@ -497,7 +508,7 @@ bool askHere(Amazon& az, const std::string& text, const std::string& pcm, const 
         Guard g;
         s_state.saysAlexa = r.text.empty() || normalizeCommand("- " + r.text).find("alexa") != std::string::npos;
     }
-    bool sound = !r.mp3.empty() && audio::play(r.mp3);
+    bool sound = !r.mp3.empty() && speak(r.mp3);
     follow(r);
     if (!r.text.empty()) say(Bubble::Alexa, r.text);
     else if (r.mp3.empty() && r.alerts) say(Bubble::Alexa, "C'est noté.");
@@ -525,6 +536,7 @@ bool askHere(Amazon& az, const std::string& text, const std::string& pcm, const 
     const int said = timerDone || (!asked.empty() && !smart::aboutTimer(asked)) ? 0 : smart::timerFromAnswer(answer, sure);
     auto startTimer = [&](int sec) { startLocal(repliedAt, sec * 1000LL, false); };
     auto cancelled = [&]() {
+        if (smart::aboutNotes(asked)) return false;  // « supprime la note rappel dentiste »
         if (!smart::cancelsTimer(asked) && !smart::cancelsTimer(answer)) return false;
         s_alerts.clear();
         publish(az);
@@ -537,7 +549,7 @@ bool askHere(Amazon& az, const std::string& text, const std::string& pcm, const 
         timerDone = true;
     }
     if (!timerDone) timerDone = cancelled();
-    if (!timerDone && smart::aboutTimer(asked)) {  // phrase inconnue : on attend l'historique avant de décider
+    if (!timerDone && smart::aboutTimer(asked) && !smart::aboutNotes(asked)) {  // phrase inconnue : on attend l'historique avant de décider
         findTimer(az, asked, answer);
         timerDone = true;
     }
@@ -578,6 +590,52 @@ bool askHere(Amazon& az, const std::string& text, const std::string& pcm, const 
     for (auto k : {"ouvre ", "lance ", "démarre ", "joue ", "active "}) opener = opener || typed.compare(0, strlen(k), k) == 0;
     const bool clear = weather || wantsRecipe || !smart::subject(asked).empty() || about(asked, {"les infos", "actualité", "les nouvelles", "gros titres", "agenda", "calendrier", "rendez-vous", "mon programme"});
     dialog = opener || ((dialog || r.expectSpeech) && !clear);
+    {   // Notes : enregistrées ici, d'après la phrase ou la réponse d'Alexa
+        static long long recent = -1000000;  // dernière fois qu'on a parlé des notes : « supprime-la » suffit
+        static long long waiting = 0;  // « prends une note » sans texte : la phrase suivante est la note
+        std::string note;
+        std::vector<std::string> notes;
+        std::vector<int> which;
+        bool shown;
+        {
+            Guard g;
+            notes = s_state.notes;
+            shown = s_state.notesOpen;
+        }
+        const bool open = platform::nowMs() - waiting < 60000;
+        waiting = 0;
+        const bool wants = smart::wantsNote(asked, note);
+        const bool drops = !wants && (!open || smart::aboutNotes(asked)) && smart::dropsNote(asked, notes, shown || platform::nowMs() - recent < 120000, which);
+        if (wants) {
+            if (note.empty()) waiting = platform::nowMs();
+        } else if (drops) {
+        } else if (open && !asked.empty()) note = about(asked, {"annule", "stop", "laisse tomber"}) ? "" : smart::tidyNote(asked);
+        if (note.empty() && !drops) note = smart::noteInAnswer(answer);
+        if (note.empty() && !drops && smart::asksForNote(answer)) waiting = platform::nowMs();
+        if (!note.empty()) {
+            {
+                Guard g;
+                s_state.newNotes.push_back(note);
+            }
+            LOG("note : enregistree, %u caracteres", (unsigned)note.size());
+            say(Bubble::Info, "Note enregistrée : " + note);
+            recent = platform::nowMs();
+        } else if (drops) {
+            LOG("note : %u a supprimer", (unsigned)which.size());
+            if (which.empty()) say(Bubble::Info, notes.empty() ? "Aucune note à supprimer." : "Je ne trouve pas cette note.");
+            else if (which.size() == 1) say(Bubble::Info, "Note supprimée : " + notes[which[0]]);
+            else say(Bubble::Info, std::to_string(which.size()) + " notes supprimées.");
+            recent = -1000000;  // « annule ça » ne doit pas en effacer une autre
+            Guard g;
+            for (int i : which) s_state.dropNotes.push_back(notes[i]);
+            if (!notes.empty()) s_state.openPage = ui::Notes;
+        } else if (smart::showsNotes(asked)) {
+            recent = platform::nowMs();
+            Guard g;
+            s_state.openPage = ui::Notes;
+        }
+        dialog = dialog || wants || drops || !note.empty();  // ni minuteur ni fiche d'après le texte d'une note
+    }
     if (dialog) timerDone = true;
     if (!timerDone && (smart::aboutTimer(asked) || smart::aboutTimer(answer))) findTimer(az, asked, answer);
     else if (!timerDone && asked.empty() && answer.empty()) {  // on ne sait pas de quoi il s'agit : on vérifie quand même
@@ -735,7 +793,7 @@ void doEvent(Amazon& az, const Job& j)
     size_t dot = j.serial.rfind('.');
     avs::event(az, j.serial.substr(0, dot), j.serial.substr(dot + 1), j.data, s_alerts, volume, r, err);
     deliver(r);
-    if (!r.mp3.empty()) audio::play(r.mp3);
+    if (!r.mp3.empty()) speak(r.mp3);
     if (!r.text.empty() && !r.mp3.empty()) say(Bubble::Alexa, r.text);
     if (r.expectSpeech || j.serial == "SpeechRecognizer.ExpectSpeechTimedOut") follow(r);
     loadPictures(r);
@@ -1191,13 +1249,13 @@ std::string askText(const char* hint, const char* ok, const std::string& initial
     return swkbdInputText(&kb, buf, sizeof(buf)) == SWKBD_BUTTON_RIGHT ? buf : "";
 }
 
-// Langue choisie, ou celle de la console. La version PC est en français.
+// Langue choisie, ou celle de l'appareil.
 void applyLanguage(const Prefs& p)
 {
-#ifdef PC_APP
-    (void)p;
-#else
     int l = p.lang - 1;
+#ifdef PC_APP
+    if (l < 0) l = window::systemLanguage();
+#else
     if (l < 0) {
         u8 sys = CFG_LANGUAGE_FR;
         if (R_SUCCEEDED(cfguInit())) {
@@ -1206,9 +1264,9 @@ void applyLanguage(const Prefs& p)
         }
         l = sys == CFG_LANGUAGE_FR ? lang::FR : sys == CFG_LANGUAGE_ES ? lang::ES : sys == CFG_LANGUAGE_DE ? lang::DE : sys == CFG_LANGUAGE_IT ? lang::IT : lang::EN;
     }
+#endif
     lang::set(l);
     ui::languageChanged();
-#endif
 }
 
 // ---------------------------------------------------------------- Écrans éteints au repos
@@ -1454,6 +1512,12 @@ void fillList(View& v, const AccountData& a, int page, const Skill& skill, bool 
 
 const char* alertName(const std::string& type) { return type == "TIMER" ? "Minuteur" : type == "ALARM" ? "Alarme" : "Rappel"; }
 
+void applySound(const Prefs& p)
+{
+    s_mute = !p.speech;
+    audio::setRing(p.ring);
+    audio::setMode(IS_PC ? p.surround : p.output);
+}
 void readClock(View& v)
 {
     time_t t = time(nullptr);  // la 3DS donne déjà l'heure locale
@@ -1492,6 +1556,7 @@ int main()
     LightEvent_Init(&s_wake, RESET_ONESHOT);
     s_state.volume = prefs.volume;
     audio::setVolume(prefs.volume / 100.0f);
+    applySound(prefs);
     s_state.profiles = Amazon::profiles();
     s_state.profilesVersion = 1;
     bool choosing = prefs.pick == 2 || (prefs.pick == 1 && s_state.profiles.size() > 1) || (IS_PC && s_state.profiles.empty());
@@ -1609,6 +1674,9 @@ int main()
         radioOn = -1;
     };
 
+#ifdef PC_APP
+    remote::start();
+#endif
     while (aptMainLoop()) {
         hidScanInput();
         u32 down = hidKeysDown(), held = hidKeysHeld();
@@ -1747,6 +1815,10 @@ int main()
             const bool remote = page == ui::House || page == ui::Lists || page == ui::Items || page == ui::Routines || page == ui::Skills || page == ui::News || page == ui::Calendar || (page == ui::Weather && !s_state.city.empty());
             const bool open = page == ui::News || page == ui::Calendar || page == ui::Weather;  // sans compte Amazon, et relues moins souvent
             auto due = [&](int p, long long every) { return !s_state.acc.loading[p] && (!s_state.acc.at[p] || platform::nowMs() - s_state.acc.at[p] > every); };
+#ifdef PC_APP
+            if (v.linked && page != ui::House && remote::watching() && due(ui::House, 60000)) loadPage = ui::House;
+            else
+#endif
             if (remote && (v.linked || open) && due(page, open ? 600000 : 60000)) loadPage = page;
             else if (s_state.acc.hasCalendar && !v.busy && due(ui::Calendar, 1800000)) loadPage = ui::Calendar;  // pour l'écran de repos
             else if (IS_PC && !s_state.city.empty() && due(ui::Weather, 1800000)) loadPage = ui::Weather;
@@ -1784,11 +1856,28 @@ int main()
             s_state.cards = prefs.cards;
             if (s_state.cancelTimers) timers.clear();
             for (size_t i = 0; i < s_state.newTimers.size() && timers.size() < 10; i++)
-                timers.push_back({timerToken(), s_state.newTimers[i].first, s_state.newTimers[i].second, s_state.newIsAlarm[i], "", true});
+                timers.push_back({timerToken(), s_state.newTimers[i].first, s_state.newTimers[i].second, s_state.newIsAlarm[i], s_state.newLabels[i], true});
             timersDirty = s_state.cancelTimers || !s_state.newTimers.empty();
             s_state.cancelTimers = false;
             s_state.newTimers.clear();
             s_state.newIsAlarm.clear();
+            s_state.newLabels.clear();
+            if (!s_state.dropNotes.empty()) {
+                for (auto& n : s_state.dropNotes) {
+                    auto it = std::find(notes.begin(), notes.end(), n);
+                    if (it != notes.end()) notes.erase(it);
+                }
+                saveNotes(notes);
+                s_state.dropNotes.clear();
+            }
+            if (!s_state.newNotes.empty()) {
+                for (auto& n : s_state.newNotes) notes.insert(notes.begin(), n);
+                if (notes.size() > 50) notes.resize(50);
+                saveNotes(notes);
+                s_state.newNotes.clear();
+            }
+            if (s_state.notes != notes) s_state.notes = notes;
+            s_state.notesOpen = ui::page() == ui::Notes;
             const bool asks = s_state.expect;
             if (s_state.expect) expect = true;
             s_state.expect = false;
@@ -1839,6 +1928,7 @@ int main()
             favorites = loadFavorites();
             notes = loadNotes();
             audio::setVolume(prefs.volume / 100.0f);
+            applySound(prefs);
             Guard g;
             s_state.volume = prefs.volume;
         }
@@ -1933,7 +2023,7 @@ int main()
         }
         {  // la musique baisse quand on se parle
             bool talk = mic::recording() || audio::playing() || (v.busy && !v.linking) || !ringing.empty();
-            float want = prefs.volume / 100.0f * (talk ? 0.15f : 1);
+            float want = prefs.volume / 100.0f * (prefs.music / 100.0f) * (talk ? 0.15f : 1);
             if (sleepAt && sleepAt - now < 15000) want *= std::max(0LL, sleepAt - now) / 15000.0f;
             musicVol += (want - musicVol) * 0.2f;
             if (musicVol > want - 0.005f && musicVol < want + 0.005f) musicVol = want;
@@ -2125,6 +2215,33 @@ int main()
         if (held & KEY_TOUCH) hidTouchRead(&t);
         ui::Action a = ui::touch(v, down & KEY_TOUCH, held & KEY_TOUCH, t.px, t.py);
         using A = ui::Action;
+#ifdef PC_APP
+        for (remote::Command c; a.kind == A::None && remote::next(c);) {  // ordres du téléphone, comme si on touchait l'écran
+            static const std::vector<std::pair<const char*, A::Kind>> SIMPLE = {{"mic", A::MicDown}, {"stop", A::StopSound}, {"play", A::PlayPause}, {"next", A::Next}, {"prev", A::Previous}, {"timer", A::TimerStart}, {"untimer", A::TimerCancel}, {"vol", A::Volume}, {"radio", A::PlayRadio}, {"seek", A::Seek}, {"say", A::Say}};
+            auto pick = [&](A::Kind k, int page, int arg) { a.kind = k; a.page = page; a.arg = arg; };
+            for (auto& k : SIMPLE)
+                if (c.kind == k.first) pick(k.second, -1, c.arg);
+            if (a.kind == A::Volume) a.arg = std::max(0, std::min(100, c.arg));
+            if ((a.kind == A::PlayRadio && (c.arg < 0 || c.arg >= (int)radios.size())) || (a.kind == A::TimerStart && (c.arg < 1 || c.arg > 86400)) || (a.kind == A::TimerCancel && c.arg < 0) || (a.kind == A::Seek && (c.arg < 0 || !v.canSeek))) a.kind = A::None;
+            if (a.kind == A::Say && (a.text = trim(c.text).substr(0, 400)).empty()) a.kind = A::None;
+            if (c.kind == "sound" && c.arg >= 0 && c.arg < (int)(sizeof(AMBIENCE) / sizeof(*AMBIENCE))) pick(A::Row, ui::Sounds, c.arg + 1);
+            for (int i = 0; i < (int)acc.home.size(); i++) {
+                const HomeDevice& h = acc.home[i];
+                if (h.id != c.text || (!h.power && !h.scene)) continue;
+                if (c.kind == "home") pick(A::Row, ui::House, i);
+                else if (c.kind == "dim" && h.dim) {
+                    pick(A::RowStep, ui::House, i * 2);
+                    a.text = std::to_string(c.arg);
+                }
+            }
+            std::string note = smart::tidyNote(c.text);
+            for (char& x : note)
+                if ((unsigned char)x < 32) x = ' ';
+            if (c.kind == "note" && !note.empty() && notes.size() < 50) notes.insert(notes.begin(), note), saveNotes(notes);
+            auto old = c.kind == "unnote" ? std::find(notes.begin(), notes.end(), c.text) : notes.end();
+            if (old != notes.end()) notes.erase(old), saveNotes(notes);
+        }
+#endif
         if (v.linking) {
             if ((down & KEY_B) || a.kind == A::CloseLink) s_cancel = true;
         } else if (choosing) {
@@ -2366,7 +2483,7 @@ int main()
         case A::RowStep:
         case A::RowOpen:
         case A::RowLong: {
-            const int page = a.kind == A::SideRow ? ui::Lists : ui::page() == ui::HomePage ? ui::House : ui::page(), i = a.kind == A::RowStep ? a.arg / 2 : a.arg;
+            const int page = a.page >= 0 ? a.page : a.kind == A::SideRow ? ui::Lists : ui::page() == ui::HomePage ? ui::House : ui::page(), i = a.kind == A::RowStep ? a.arg / 2 : a.arg;
             if (page == ui::House && i < (int)acc.home.size() && a.kind != A::RowLong) {
                 HomeDevice& h = acc.home[i];
                 if (a.kind == A::RowOpen || (h.thermo && !h.power)) {
@@ -2690,12 +2807,29 @@ int main()
         case A::Sounds: prefs.sounds ^= 1; break;
         case A::Theme: prefs.light ^= 1; break;
         case A::Language:
-            prefs.lang = (prefs.lang + 1) % 6;
+            prefs.lang = a.arg ? a.arg - 1 : (prefs.lang + 1) % 6;
             applyLanguage(prefs);
             break;
+        // arg : valeur choisie + 1 ; 0 : la suivante
+        case A::Glass: prefs.glass = a.arg ? a.arg - 1 : prefs.glass >= 100 ? 0 : prefs.glass >= 60 ? 100 : prefs.glass >= 30 ? 60 : 30; break;
+        case A::Backdrop: prefs.backdrop = a.arg ? a.arg - 1 : (prefs.backdrop + 1) % 3; break;
+        case A::VoiceFx: prefs.voice = a.arg ? a.arg - 1 : (prefs.voice + 1) % 3; break;
         case A::PickAccount: prefs.pick = a.arg ? a.arg - 1 : (prefs.pick + 1) % 3; break;
         case A::Accent: prefs.accent = a.arg ? a.arg - 1 : (prefs.accent + 1) % 5; break;
-        case A::Dim: prefs.dim ^= 1; break;
+        case A::Dim: prefs.dim = (prefs.dim + 1) % 4; break;
+        case A::SoundMode: {
+            int& m = IS_PC ? prefs.surround : prefs.output;
+            m = a.arg ? a.arg - 1 : (m + 1) % (IS_PC ? 4 : 3);
+            break;
+        }
+        case A::Speech:
+            prefs.speech ^= 1;
+            if (!prefs.speech && audio::speaking()) audio::stop();
+            break;
+        case A::Ring: prefs.ring = a.arg ? a.arg - 1 : (prefs.ring + 1) % 4; break;
+        case A::MusicVolume: prefs.music = a.arg ? std::max(10, std::min(100, a.arg)) : prefs.music > 75 ? 75 : prefs.music > 50 ? 50 : prefs.music > 25 ? 25 : 100; break;
+        case A::BigText: prefs.big ^= 1; break;
+        case A::Depth: prefs.depth ^= 1; break;
         case A::Cards: prefs.cards ^= 1; break;
         case A::Photos: prefs.photos ^= 1; break;
         case A::Volume: {
@@ -2705,6 +2839,11 @@ int main()
             break;
         }
         default: changed = false;
+        }
+        if (a.kind == A::SoundMode || a.kind == A::Speech || a.kind == A::Ring) applySound(prefs);
+        if (a.kind == A::Ring && ringing.empty() && !audio::speaking()) {  // aperçu
+            audio::stop();
+            audio::sound(audio::Alarm);
         }
         if (a.kind == A::Volume) {
             audio::setVolume(prefs.volume / 100.0f);
@@ -2750,11 +2889,26 @@ int main()
         const bool awake = !v.alerts.empty() || v.music == player::Playing;
         if (awake != keepAwake) aptSetSleepAllowed(!(keepAwake = awake));  // capot fermé : le minuteur sonne quand même
         if (v.busy || v.recording || audio::playing()) idle = 0;
-        if (prefs.dim && idle > 60 * 45 && !v.linking) backlight(false);
+        static const int REST[] = {0, 45, 120, 300};
+        if (prefs.dim && idle > 60 * REST[prefs.dim & 3] && !v.linking) backlight(false);
+#ifdef PC_APP
+        if (remote::due()) {
+            remote::Extra x;
+            x.cover = now_.image;
+            for (auto& r : radios) x.radios.push_back(r.name);
+            for (auto& n : AMBIENCE) x.sounds.push_back(n.title);
+            x.home = &acc.home;
+            x.homeBusy = acc.loading[ui::House];
+            remote::publish(v, x);
+        }
+#endif
         ui::draw(v);
     }
 
     LOG("arret");
+#ifdef PC_APP
+    remote::stop();
+#endif
     aptSetSleepAllowed(true);
     backlight(true);
     aptUnhook(&hook);

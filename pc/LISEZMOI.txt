@@ -10,9 +10,19 @@ Si Windows affiche « Windows a protege votre PC » : l'application n'est pas si
 Clique sur Informations complementaires, puis Executer quand meme.
 Si le pare-feu demande une autorisation, accepte seulement les reseaux prives.
 
+TELECOMMANDE (TELEPHONE)
+1. Reglages, active « Telecommande ». Le telephone doit etre sur le meme Wi-Fi.
+2. Scanne le QR code avec l'appareil photo et ouvre la page.
+3. Android : Installer, puis reviens sur la page et touche Ouvrir.
+   iPhone : bouton Partager, puis « Sur l'ecran d'accueil ».
+Sans QR code : ouvre l'application, puis tape le code affiche sur le PC.
+Si le telephone ne trouve pas le PC : bouton « Debloquer le pare-feu ».
+ALXamz doit rester ouvert sur le PC (« Rester en arriere-plan » suffit).
+
 TOUCHES
 Ecris directement, puis Entree : envoyer a Alexa
 Espace (maintenu, champ vide) : parler
+F11 : plein ecran
 Echap : arreter, fermer, retour
 Ctrl + P : lecture / pause
 Fleches haut et bas : defilement
@@ -21,6 +31,7 @@ F5 : se reconnecter
 F2 : connexion et cle vocale
 Ctrl + Alt + Espace : parler depuis n'importe quel programme
 Clic droit sur un raccourci : le modifier
+Clic droit sur un message : le copier
 Bouton lateral de la souris : retour
 
 DONNEES

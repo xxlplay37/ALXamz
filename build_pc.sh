@@ -38,7 +38,7 @@ if [ "$MODE" = test ]; then
 else
     D="$P/paquet/ALXamz-PC"; [ "$MODE" != wintest ] || D="${2:?dossier}"; mkdir -p "$D"
     (cd "$HERE/pc" && "$P/zig/zig" rc /:auto-includes gnu /fo "$OBJ/app.res" app.rc)
-    $ZCXX "${TGT[@]}" -O2 -s -Wl,--subsystem,windows "$OBJ"/*.o "$OBJ/app.res" "$P/sdl-win/lib/libSDL2.dll.a" "$P/curl-win/lib/libcurl.dll.a" -lws2_32 -ladvapi32 -lshell32 -lole32 -luser32 -o "$D/ALXamz.exe"
+    $ZCXX "${TGT[@]}" -O2 -s -Wl,--subsystem,windows "$OBJ"/*.o "$OBJ/app.res" "$P/sdl-win/lib/libSDL2.dll.a" "$P/curl-win/lib/libcurl.dll.a" -lws2_32 -liphlpapi -ladvapi32 -lshell32 -lole32 -luser32 -o "$D/ALXamz.exe"
     cp "$P/sdl-win/bin/SDL2.dll" "$P/curl-win/bin/libcurl-x64.dll" "$D/"; cp "$HERE/LICENSE" "$HERE/CREDITS.md" "$D/"; cp -r "$HERE/licenses" "$D/"; rm -f "$D"/*.pdb
     [ -f "$HERE/pc/LISEZMOI.txt" ] && cp "$HERE/pc/LISEZMOI.txt" "$D/"
     [ "$MODE" != wintest ] || exit 0

@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="fr.alxamz.telecommande" android:versionCode="2" android:versionName="1.1">
+    <uses-sdk android:minSdkVersion="24" android:targetSdkVersion="34"/>
+    <uses-permission android:name="android.permission.INTERNET"/>
+    <uses-permission android:name="android.permission.VIBRATE"/>
+    <queries><intent><action android:name="android.speech.action.RECOGNIZE_SPEECH"/></intent></queries>
+    <!-- Le PC est joint en http sur le Wi-Fi local ; le contenu échangé est chiffré par la page elle-même. -->
+    <application android:label="ALXamz" android:icon="@drawable/icone" android:allowBackup="false" android:usesCleartextTraffic="true" android:theme="@style/Sombre">
+        <activity android:name=".Principale" android:exported="true" android:launchMode="singleTask" android:windowSoftInputMode="adjustResize" android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden|uiMode">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN"/>
+                <category android:name="android.intent.category.LAUNCHER"/>
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW"/>
+                <category android:name="android.intent.category.DEFAULT"/>
+                <category android:name="android.intent.category.BROWSABLE"/>
+                <data android:scheme="alxamz" android:host="pc"/>
+            </intent-filter>
+        </activity>
+    </application>
+</manifest>

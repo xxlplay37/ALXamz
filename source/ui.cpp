@@ -17,6 +17,11 @@ enum Ico {
     I_SUN = 0xe430, I_FOLDER = 0xe2c7, I_HOUSE = 0xea44, I_APPS = 0xe5c3, I_LIST = 0xe6b1, I_ROUTINE = 0xea0b, I_SKILL = 0xe87b, I_NEWS = 0xeb81, I_CAL = 0xe878, I_NOTES = 0xf1fc, I_CHEF = 0xe56c, I_STAR = 0xe838, I_STAR_OFF = 0xe83a, I_VOLUME = 0xe050, I_CART = 0xe8cc, I_TRASH = 0xe872, I_BOX = 0xe835, I_BOXED = 0xe834, I_BACK10 = 0xe059, I_FWD10 = 0xe056
 };
 
+static float s_fx = 0;           // animation de la voix : présence, de 0 à 1
+static float s_glass = 0;
+static int s_accent = 0, s_voice = 0;
+static bool s_day = false;
+static int s_backdrop = 0, s_frame = 0;
 static struct Theme { Color bg, bg2, card, card2, text, sub, accent, onAccent, soft; } T;
 static const Color ACCENTS[] = {rgb(0x2F, 0xC4, 0xEA), rgb(0x8B, 0x7C, 0xFF), rgb(0xFF, 0x7A, 0x9A), rgb(0x45, 0xD0, 0x8A), rgb(0xFF, 0xAE, 0x3D)};
 static const Color RED = rgb(0xF0, 0x55, 0x55), GREEN = rgb(0x45, 0xD0, 0x8A), WHITE = rgb(255, 255, 255);
@@ -27,6 +32,142 @@ static void theme(const Prefs& p)
     if (p.light) T = {rgb(0xF4, 0xF6, 0xFA), rgb(0xE4, 0xEA, 0xF3), WHITE, rgb(0xDD, 0xE4, 0xEE), rgb(0x1A, 0x22, 0x30), rgb(0x5C, 0x68, 0x7C), mix(a, rgb(0, 0, 0), 0.2f), WHITE, 0};
     else T = {rgb(0x10, 0x14, 0x1E), rgb(0x1A, 0x20, 0x30), rgb(0x23, 0x2B, 0x3D), rgb(0x37, 0x42, 0x5A), rgb(0xF2, 0xF5, 0xFA), rgb(0xA4, 0xB0, 0xC4), a, rgb(0x08, 0x18, 0x22), 0};
     T.soft = mix(T.card, T.accent, 0.26f);
+    s_glass = p.glass / 100.0f;
+    s_backdrop = p.backdrop;
+    s_accent = p.accent % 5;
+    s_day = p.light;
+    s_voice = p.voice;
+    if (p.glass < 3) return;
+    // Effet verre : les cartes deviennent des plaques claires, le fond coloré se voit à travers.
+    T.card = alpha(WHITE, p.light ? 150 : 34);
+    T.card2 = alpha(p.light ? rgb(0x1C, 0x34, 0x5E) : WHITE, p.light ? 34 : 54);
+    T.soft = alpha(T.accent, 110);
+}
+// Rectangle arrondi. Les cartes sont en verre : plus le réglage est fort, moins il reste de teinte derrière.
+static void slab(float x, float y, float w, float h, float r, Color c)
+{
+    if (s_glass < 0.03f || h < 16 || (c != T.card && c != T.soft)) return gfx::round(x, y, w, h, r, c);
+    const float g = s_glass;
+    if (g < 0.97f) gfx::round(x, y, w, h, r, alpha(s_day ? WHITE : rgb(0x1E, 0x26, 0x3A), (int)((s_day ? 170 : 205) * (1 - g))));
+    if (c == T.soft) glass(x, y, w, h, r, alpha(T.accent, 150), alpha(T.accent, 82), alpha(WHITE, 130), alpha(WHITE, 46));
+    else if (s_day) glass(x, y, w, h, r, alpha(WHITE, 165), alpha(WHITE, 88), alpha(WHITE, 240), alpha(WHITE, 130));
+    else glass(x, y, w, h, r, alpha(WHITE, 50), alpha(WHITE, 16), alpha(WHITE, 112), alpha(WHITE, 34));
+}
+
+// ---------------------------------------------------------------- Fond et animation de la voix
+static bool s_top = true;        // écran en cours de dessin
+static float s_amp = 0;  // animation : présence (0 à 1) et niveau, lissés
+static int s_demo = -1000;       // aperçu, quand on change le réglage
+static Color s_wheel[5];
+static Color wheel(float u)      // dégradé en boucle
+{
+    u = (u - std::floor(u)) * 5;
+    const int i = (int)u % 5;
+    return mix(s_wheel[i], s_wheel[(i + 1) % 5], u - std::floor(u));
+}
+static Color field(float x, float y)
+{
+    const Color base = s_top ? mix(T.bg, T.bg2, y / 240) : T.bg;
+    if (s_backdrop == 2) return base;
+    const float w = s_top ? 400 : 320, t = s_frame * 0.009f, k = s_glass < 0.03f ? (s_backdrop == 1 ? 0.48f : 0.26f) : s_backdrop == 1 ? 0.52f + 0.22f * s_glass : 0.30f + 0.24f * s_glass;
+    const struct { float x, y, r; Color c; float k; } B[3] = {{w * (0.24f + 0.10f * std::sin(t)), 24 + 14 * std::cos(t * 1.3f), 135, s_wheel[0], 1},
+        {w * (0.86f + 0.08f * std::sin(t * 0.8f + 2)), 128 + 26 * std::sin(t * 0.9f), 120, s_wheel[1], 0.85f}, {w * (0.14f + 0.10f * std::cos(t * 0.7f)), 236, 105, s_wheel[2], s_backdrop == 1 ? 0.75f : 0.45f}};
+    Color c = base;
+    for (auto& b : B) {
+        const float dx = (x - b.x) / b.r, dy = (y - b.y) / b.r, q = 1 / (1 + dx * dx + dy * dy);
+        c = mix(c, b.c, q * q * q * k * b.k);
+    }
+    return c | 0xFF000000;
+}
+// Fond entre deux hauteurs. Les mêmes lignes servent à masquer ce qui défile sous un titre : le raccord est invisible.
+static float s_eye = 0;  // relief : le contenu flotte devant le fond, décalé en sens inverse pour chaque œil
+static float s_sx = 0, s_sy = 0;  // décalage en cours, pendant une animation de page
+static void slide(float x, float y)
+{
+    s_sx = x;
+    s_sy = y;
+    shift(x + s_eye, y);
+}
+static void band(float from, float to);
+static void backdrop(float from, float to)
+{
+    if (s_sx || s_sy || s_eye) shift(0, 0);  // le fond, lui, ne bouge pas
+    band(from, to);
+    if (s_sx || s_sy || s_eye) shift(s_sx + s_eye, s_sy);
+}
+static void band(float from, float to)
+{
+    static const float TOP[] = {0, 26, 62, 98, 134, 170, 206, 240}, LOW[] = {0, 37, 40, 78, 116, 154, 193, 240};
+    const float* Y = s_top ? TOP : LOW;
+    const int cols = s_top ? 10 : 8;
+    if (s_backdrop == 2) return grad(0, from, cols * 40, to - from, field(0, from), field(0, to));
+    for (int j = 0; j < 7; j++) {
+        if (Y[j] < from || Y[j + 1] > to) continue;
+        Color a = field(0, Y[j]), b = field(0, Y[j + 1]);
+        for (int i = 0; i < cols; i++) {
+            const Color c = field((i + 1) * 40, Y[j]), d = field((i + 1) * 40, Y[j + 1]);
+            mesh(i * 40, Y[j], 40, Y[j + 1] - Y[j], a, c, b, d);
+            a = c;
+            b = d;
+        }
+    }
+}
+static void feel(const View& v)  // suit la voix en douceur
+{
+    static int last = -1;
+    if (last >= 0 && last != v.prefs.voice) s_demo = s_frame;
+    last = v.prefs.voice;
+    const Color a = ACCENTS[v.prefs.accent % 5];
+    s_wheel[0] = a;
+    s_wheel[1] = mix(a, rgb(0x6A, 0x5C, 0xFF), 0.75f);
+    s_wheel[2] = rgb(0xC0, 0x5C, 0xFF);
+    s_wheel[3] = rgb(0xFF, 0x5F, 0xA2);
+    s_wheel[4] = rgb(0x4F, 0xE3, 0xFF);
+    const bool demo = s_frame - s_demo < 200, on = v.recording || v.speaking || (v.busy && v.linked && !v.linking) || demo;
+    s_fx += ((on ? 1 : 0) - s_fx) * 0.10f;
+    if (!on && s_fx < 0.01f) s_fx = 0;
+    const float t = s_frame / 60.0f, talk = 0.42f + 0.3f * std::sin(t * 6.1f) * std::sin(t * 2.3f) + 0.16f * std::sin(t * 11.7f);
+    const float want = v.recording ? std::fmin(1, 0.12f + v.level * 2.6f) : v.speaking || demo ? talk : 0.16f;
+    s_amp += (want - s_amp) * (want > s_amp ? 0.28f : 0.12f);
+}
+// Onde lumineuse : un ruban clair, une seconde ligne plus foncée, des fils très fins et quelques particules.
+// La même quand on parle et quand Alexa répond.
+static void wave(float cy)
+{
+    if (s_fx <= 0) return;
+    grad(-8, cy - 44, 416, 240 - cy + 44, alpha(T.bg, 0), alpha(T.bg, (int)(215 * s_fx)));
+    const float t = s_frame / 60.0f, A = (3 + 25 * s_amp) * s_fx;
+    const Color a = ACCENTS[s_accent], deep = mix(a, rgb(0x18, 0x22, 0xF0), 0.6f), core = s_day ? a : mix(a, WHITE, 0.6f);
+    static const float K[4][6] = {{7.0f, 2.6f, 0, 12.4f, -1.7f, 1}, {5.6f, -2.1f, 1.4f, 10.2f, 1.5f, 0}, {8.6f, 1.9f, 2.2f, 14.5f, -2.3f, 0}, {6.4f, -1.5f, 3.6f, 11.6f, 2.0f, 2}};
+    auto y = [&](int k, float env, float u) { return cy + A * (k > 1 ? 1.25f : 1) * env * (0.62f * std::sin(u * K[k][0] + t * K[k][1] + K[k][2]) + 0.38f * std::sin(u * K[k][3] + t * K[k][4] + K[k][5])); };
+    for (int k = 3; k >= 0; k--) {
+        float e0 = 0, y0 = y(k, 0, 0);
+        for (int i = 1; i <= 36; i++) {
+            const float u = i / 36.0f, e = std::sin(u * 3.1416f), y1 = y(k, e, u), x0 = 20 + (i - 1) * 10, x1 = x0 + 10, p = std::fmin(1, (e + e0) * 0.9f) * s_fx;
+            if (k > 1) strip(x0, y0, x1, y1, 1.2f, alpha(a, (int)(95 * p)), alpha(a, 0));
+            else {
+                strip(x0, y0, x1, y1, k ? 7 : 14, alpha(k ? deep : a, (int)((k ? 80 : 100) * p)), alpha(k ? deep : a, 0));
+                strip(x0, y0, x1, y1, (k ? 2.4f : 4.2f) * (0.4f + 0.6f * p), alpha(k ? deep : core, (int)(255 * p)), alpha(k ? deep : a, (int)(110 * p)));
+            }
+            e0 = e;
+            y0 = y1;
+        }
+    }
+    for (int i = 0; i < 14; i++) {
+        const float q = std::sin(i * 12.99f) * 43758.5f, z = q - std::floor(q), life = t * (0.10f + 0.12f * z) + i * 0.37f, l = life - std::floor(life);
+        haze(50 + 300 * std::fmod(z * 7.3f + i * 0.13f, 1.0f), cy - 4 - l * 34 - 8 * z, 1.6f + 1.8f * z, alpha(core, (int)(230 * std::sin(l * 3.1416f) * s_fx * (0.35f + 0.65f * s_amp))));
+    }
+}
+static void orb(float cx, float cy)  // lueurs qui tournent autour du micro
+{
+    const float t = s_frame / 60.0f;
+    haze(cx, cy, 64 + 14 * s_amp, alpha(s_wheel[1], (int)(150 * s_fx)));
+    glow(cx, cy, 36 + 5 * s_amp, alpha(mix(s_wheel[1], s_wheel[2], 0.5f + 0.5f * std::sin(t * 0.9f)), (int)(255 * s_fx)));
+    for (int i = 0; i < 5; i++) {
+        const float a = t * (1.2f + 0.3f * i) * (i & 1 ? -1 : 1) + i * 1.257f, d = (13 + 9 * s_amp) * s_fx;
+        haze(cx + std::cos(a) * d, cy + std::sin(a) * d, 30 + 6 * s_amp, alpha(s_wheel[i], (int)(235 * s_fx)));
+    }
+    haze(cx - 11, cy - 15, 17, alpha(WHITE, (int)(170 * s_fx)));
 }
 
 struct Rect {
@@ -34,7 +175,7 @@ struct Rect {
     bool in(float px, float py) const { return px >= x && px < x + w && py >= y && py < y + h; }
 };
 
-static int s_frame = 0, s_lastMsg = -100000;
+static int s_lastMsg = -100000;
 static Page s_page = Home;
 
 // ---------------------------------------------------------------- Texte
@@ -142,13 +283,17 @@ struct Laid {
     Bubble::Who who;
     std::vector<std::string> lines;
     float w = 0, born = 0;
+    std::string text = {};
 };
+static bool s_big = false;  // grands caractères
+static Font chatFont() { return s_big ? Title : Body; }
+static float chatLine() { return s_big ? 25 : 18; }
 static std::deque<Laid> s_log;
 static float s_tabW[5] = {104, 50, 50, 50, 50};  // largeur animée des onglets
 static float s_chat = 0, s_height = 0, s_cardScroll = 0, s_cardMax = 0;
 static bool s_cardOn = false;
 
-static float bubbleH(const Laid& l) { return l.lines.size() * 18 + (l.who == Bubble::Info ? 4 : 12); }
+static float bubbleH(const Laid& l) { return l.lines.size() * chatLine() + (l.who == Bubble::Info ? 4 : 12); }
 
 constexpr const char* VOICE = "(message vocal)";
 static Laid lay(Bubble::Who who, const std::string& text)
@@ -156,8 +301,9 @@ static Laid lay(Bubble::Who who, const std::string& text)
     Laid l;
     l.who = who;
     Raw raw(who != Bubble::Info && text != VOICE);
-    l.lines = wrap(text.size() > 700 ? text.substr(0, text.find(' ', 690)) + " ..." : text, 272, Body);
-    for (auto& s : l.lines) l.w = std::fmax(l.w, wid(s, Body));
+    l.lines = wrap(text.size() > 700 ? text.substr(0, text.find(' ', 690)) + " ..." : text, 272, chatFont());
+    for (auto& s : l.lines) l.w = std::fmax(l.w, wid(s, chatFont()));
+    l.text = text;
     l.born = s_frame;
     return l;
 }
@@ -220,13 +366,13 @@ void nextTab(int d) { s_page = (Page)((tabOf(s_page) + 5 + d) % 5); }
 // ---------------------------------------------------------------- Petits éléments
 static void toggle(float x, float y, bool on)
 {
-    round(x, y, 40, 22, 11, on ? T.accent : T.card2);
+    slab(x, y, 40, 22, 11, on ? T.accent : T.card2);
     disc(x + (on ? 29 : 11), y + 11, 8, on ? T.onAccent : T.sub);
 }
 static void alertCard(const AlertRow& a, float x, float y, float w, float h, bool cross)
 {
     bool late = a.leftMs <= 0;
-    round(x, y, w, h, 14, late ? RED : T.card);
+    slab(x, y, w, h, 14, late ? RED : T.card);
     float p = a.totalMs > 0 ? std::fmin(1, std::fmax(0, (float)a.leftMs / a.totalMs)) : 0;
     float cy = y + h / 2, cx = x + h / 2;
     disc(cx, cy, h / 2 - 7, late ? mix(RED, WHITE, 0.25f) : T.card2);
@@ -255,7 +401,7 @@ static void drawClock(const View& v)
         size_t n = std::fmin(v.notes.size(), 2);
         float w = n == 2 ? 178 : 260, x = 200 - (n * (w + 8) - 8) / 2;
         for (size_t i = 0; i < n; i++, x += w + 8) {
-            round(x, 150, w, 36, 8, rgb(0xFF, 0xE0, 0x82));
+            slab(x, 150, w, 36, 8, rgb(0xFF, 0xE0, 0x82));
             txt(fit(v.notes[i], w - 20, Body), x + 10, 159, Body, rgb(0x3A, 0x2F, 0x08));
         }
     }
@@ -265,14 +411,15 @@ static void drawClock(const View& v)
         for (size_t i = 0; i < n; i++, x += w + 8) alertCard(v.alerts[i], x, 126, w, 50, false);
     }
     std::string tip = !v.linked ? "Relie ton compte Amazon dans Réglages" : v.prefs.wake ? TIPS[s_frame / 480 % 5] : "Appuie sur le micro pour parler";
+    if (s_fx > 0.2f && s_voice == 0) return;  // l'onde prend la place
     float w = wid(tip, Body) + 30;
-    round(200 - w / 2, 192, w, 30, 15, T.card);
+    slab(200 - w / 2, 192, w, 30, 15, T.card);
     txt(tip, 200, 198, Body, T.accent, Center);
 }
 
 static void topBar(const View& v, const std::string& right)
 {
-    rect(0, 0, 400, 26, T.bg);
+    backdrop(0, 26);
     txt(v.clock, 12, 5, Body, T.text);
     std::string r = right;
     if (!v.alerts.empty()) r = v.alerts[0].label + " " + clockText(v.alerts[0].leftMs);
@@ -282,6 +429,7 @@ static void topBar(const View& v, const std::string& right)
 static void drawChat(const View& v)
 {
     float y = s_height < 196 ? 34 : 230 - s_height + s_chat;
+    if (s_voice == 0) y -= std::floor(std::fmin(64, std::fmax(0, y + s_height - 172)) * s_fx);  // laisse la place à l'onde
     for (auto& l : s_log) {
         float h = bubbleH(l);
         if (y + h > 24 && y < 240) {
@@ -291,10 +439,10 @@ static void drawChat(const View& v)
                 disc(22, y + 15 + up, 11, T.accent);
                 disc(22, y + 15 + up, 8, T.bg);
             }
-            if (l.who != Bubble::Info) round(x, y + up, w, h, 14, l.who == Bubble::Me ? T.accent : T.card);
+            if (l.who != Bubble::Info) slab(x, y + up, w, h, 14, l.who == Bubble::Me ? T.accent : T.card);
             for (size_t i = 0; i < l.lines.size(); i++) {
-                if (l.who == Bubble::Info) gfx::text(l.lines[i], 200, y + 2 + i * 18 + up, Body, T.sub, Center);
-                else gfx::text(l.lines[i], x + 12, y + 6 + i * 18 + up, Body, l.who == Bubble::Me ? T.onAccent : T.text);
+                if (l.who == Bubble::Info) gfx::text(l.lines[i], 200, y + 2 + i * chatLine() + up, chatFont(), T.sub, Center);
+                else gfx::text(l.lines[i], x + 12, y + 6 + i * chatLine() + up, chatFont(), l.who == Bubble::Me ? T.onAccent : T.text);
             }
         }
         y += h + 8;
@@ -320,7 +468,7 @@ static void drawLyrics(const View& v)
                 y += 20;
             }
         s_cardMax = std::fmax(0, y + s_cardScroll - 236);
-        rect(0, 0, 400, 26, T.bg);
+        backdrop(0, 26);
         topBar(v, v.song);
         return;
     }
@@ -330,7 +478,7 @@ static void drawLyrics(const View& v)
         auto w = wrap(l[i].text.empty() ? "..." : l[i].text, 370, i == now ? Title : Body);
         const float h = i == now ? 26 : 20;
         for (size_t k = 0; draw && k < w.size(); k++)
-            if (y + k * h > 24 && y + k * h < 236) txt(w[k], 200, y + k * h, i == now ? Title : Body, i == now ? T.accent : i < now ? T.card2 : T.sub, Center);
+            if (y + k * h > 24 && y + k * h < 236) txt(w[k], 200, y + k * h, i == now ? Title : Body, i == now ? T.accent : i < now ? alpha(T.sub, 110) : T.sub, Center);
         return w.size() * h + 6;
     };
     const int mid = now < 0 ? 0 : now;
@@ -340,14 +488,14 @@ static void drawLyrics(const View& v)
         up -= put(i, 0, false);
         put(i, up, true);
     }
-    rect(0, 0, 400, 26, T.bg);
+    backdrop(0, 26);
     topBar(v, v.artist.empty() ? v.song : v.song + " - " + v.artist);
 }
 
 static void drawMusicTop(const View& v)
 {
     if (v.lyricsOn) return drawLyrics(v);
-    round(20, 48, 150, 150, 16, T.card);
+    slab(20, 48, 150, 150, 16, T.card);
     if (v.pic[6]) image(v.pic[6], 95, 123);
     else {
         glow(95, 123, 48 + (v.music == 2 ? 5 * std::sin(s_frame * 0.06f) : 0), T.soft);
@@ -364,15 +512,15 @@ static void drawMusicTop(const View& v)
         y += 25;
     }
     txt(fit(v.artist, 200, Body), 186, y + 2, Body, T.sub);
-    round(186, 172, 196, 6, 3, T.card2);
+    slab(186, 172, 196, 6, 3, T.card2);
     if (v.lenMs > 0) {
         float p = std::fmin(1, (float)v.posMs / v.lenMs);
-        round(186, 172, std::fmax(6, 196 * p), 6, 3, T.accent);
+        slab(186, 172, std::fmax(6, 196 * p), 6, 3, T.accent);
         txt(clockText(v.posMs, true), 186, 182, Small, T.sub);
         txt(clockText(v.lenMs, true), 382, 182, Small, T.sub, Right);
     } else {
         float x = v.music == 2 ? 78 + 78 * std::sin(s_frame * 0.03f) : 78;
-        round(186 + x, 172, 40, 6, 3, T.accent);
+        slab(186 + x, 172, 40, 6, 3, T.accent);
         txt(v.music == 1 ? "Chargement..." : v.music == 3 ? "En pause" : clockText(v.posMs, true), 186, 182, Small, T.sub);
     }
     topBar(v, v.status);
@@ -404,7 +552,7 @@ static void drawCard(const View& v)
         float w = n ? (372 - (n - 1) * 6) / n : 0;
         for (size_t i = 0; i < n; i++) {
             float dx = 14 + i * (w + 6);
-            round(dx, 146, w, 84, 14, T.card);
+            slab(dx, 146, w, 84, 14, T.card);
             txt(fit(c.days[i].name, w - 6, Small), dx + w / 2, 151, Small, T.sub, Center);
             if (v.pic[1 + i]) image(v.pic[1 + i], dx + w / 2, 184);
             else icon(c.days[i].icon ? c.days[i].icon : I_CLOUD, dx + w / 2, 184, 36, T.accent);
@@ -434,7 +582,7 @@ static void drawCard(const View& v)
             auto lines = wrap(r.second.empty() ? r.first : r.second, w - 60, Body);
             float h = std::fmax(1, lines.size()) * 18 + 10;
             if (y + h > 20 && y < 240) {
-                round(left - 6, y, w + 12, h, 12, T.card);
+                slab(left - 6, y, w + 12, h, 12, T.card);
                 if (!r.second.empty()) txt(fit(r.first, 44, Body), left + 6, y + 5, Body, T.accent);
                 for (size_t i = 0; i < lines.size(); i++) txt(lines[i], left + (r.second.empty() ? 8 : 52), y + 5 + i * 18, Body, T.text);
             }
@@ -448,7 +596,7 @@ static void drawCard(const View& v)
     s_cardMax = std::fmax(0, y - y0 - 196);
     if (s_cardMax > 0) {
         float h = 190 * 196 / (196 + s_cardMax);
-        round(392, 36 + (190 - h) * s_cardScroll / s_cardMax, 4, h, 2, T.card2);
+        slab(392, 36 + (190 - h) * s_cardScroll / s_cardMax, 4, h, 2, T.card2);
     }
     topBar(v, v.pc ? "Échap : fermer" : "B : fermer");
 }
@@ -500,7 +648,7 @@ static void drawRecipeTop(const View& v)
     s_cardMax = std::fmax(0, y - y0 - 196);
     if (s_cardMax > 0) {
         float h = 190 * 196 / (196 + s_cardMax);
-        round(392, 36 + (190 - h) * s_cardScroll / s_cardMax, 4, h, 2, T.card2);
+        slab(392, 36 + (190 - h) * s_cardScroll / s_cardMax, 4, h, 2, T.card2);
     }
     topBar(v, v.step ? r.title : lang::tr(std::to_string(r.steps.size()) + " étapes"));
 }
@@ -517,13 +665,13 @@ static void drawPhoto(const View& v)
     float y = 10;  // prochain rendez-vous et première note, sur la photo
     if (!v.nextEvent.empty()) {
         std::string e = fit(v.nextEvent, 190, Body);
-        round(10, y, wid(e, Body) + 24, 28, 14, rgb(0, 0, 0, 170));
+        slab(10, y, wid(e, Body) + 24, 28, 14, rgb(0, 0, 0, 170));
         txt(e, 22, y + 5, Body, WHITE);
         y += 34;
     }
     if (!v.notes.empty()) {
         std::string e = fit(v.notes[0], 190, Body);
-        round(10, y, wid(e, Body) + 24, 28, 8, rgb(0xFF, 0xE0, 0x82));
+        slab(10, y, wid(e, Body) + 24, 28, 8, rgb(0xFF, 0xE0, 0x82));
         txt(e, 22, y + 5, Body, rgb(0x3A, 0x2F, 0x08));
     }
 }
@@ -555,7 +703,7 @@ static void drawQr(const View& v)
         made = target;
         n = qrcodegen_encodeText(made.c_str(), tmp, qr, qrcodegen_Ecc_LOW, 1, 10, qrcodegen_Mask_AUTO, true) ? qrcodegen_getSize(qr) : 0;
     }
-    round(14, 19, 202, 202, 18, WHITE);
+    slab(14, 19, 202, 202, 18, WHITE);
     if (n) {
         int m = 202 / (n + 8);  // marge blanche de 4 modules, exigée par la norme
         float ox = std::floor(115 - n * m / 2.0f), oy = std::floor(120 - n * m / 2.0f);
@@ -585,7 +733,7 @@ static void drawQr(const View& v)
     size_t s = v.link.find("//");
     std::string l = v.link.substr(s == std::string::npos ? 0 : s + 2);
     float w = wid(l, Body) + 24;
-    round(310 - w / 2, ly, w, 28, 14, T.card);
+    slab(310 - w / 2, ly, w, 28, 14, T.card);
     txt(l, 310, ly + 5, Body, T.accent, Center);
 }
 
@@ -606,7 +754,7 @@ static float primeWidth(int prime) { return wid(prime == 1 ? "Prime actif" : pri
 static void primeTag(int prime, float cx, float y)  // simple indication : pastille verte si l'abonnement est actif
 {
     const float w = primeWidth(prime), x = cx - w / 2;
-    round(x, y, w, 18, 9, prime == 1 ? rgb(0x14, 0x6E, 0xB4) : T.card2);
+    slab(x, y, w, 18, 9, prime == 1 ? rgb(0x14, 0x6E, 0xB4) : T.card2);
     disc(x + 10, y + 9, 4, prime == 1 ? GREEN : T.sub);
     txt(prime == 1 ? "Prime actif" : prime == 0 ? "Sans Prime" : "Prime ?", x + 18, y + 1, Small, prime == 1 ? WHITE : T.sub);
 }
@@ -645,7 +793,7 @@ static void drawChooserBottom(const View& v)
     for (int i = 0; i <= n + v.pc && i < 7; i++) {
         Rect r = chooserRow(i, n + 1 + v.pc);
         const bool on = i == v.cursor;
-        round(r.x, r.y, r.w, r.h, 13, on ? T.soft : T.card);
+        slab(r.x, r.y, r.w, r.h, 13, on ? T.soft : T.card);
         icon(i < n ? 0xe7fd : i == n + 1 ? I_REFRESH : I_ADD, 30, r.y + 14, 20, on ? T.accent : T.text);
         txt(i < n ? fit(v.profiles[i].name, 160, Body) : i == n + 1 ? "Importer les comptes de ma 3DS" : "Ajouter un compte", 48, r.y + 5, Body, T.text);
         if (i < n) primeTag(v.profiles[i].prime, 302 - primeWidth(v.profiles[i].prime) / 2, r.y + (r.h - 18) / 2);
@@ -655,20 +803,38 @@ static void drawChooserBottom(const View& v)
 static void drawTop(const View& v)
 {
     screen(true, T.bg);
-    grad(0, 0, 400, 240, T.bg, T.bg2);
+    s_top = true;
+    slide(0, 0);
+    backdrop(0, 240);
     bool active = v.busy || v.recording || v.speaking;
     const bool cooking = v.recipe && s_page == RecipePage;
     const bool talked = !s_log.empty() && s_frame - s_lastMsg < 60 * (cooking ? 6 : v.music ? 8 : 40);
     s_cardOn = (v.card || (v.lyricsOn && v.music && !talked) || (cooking && !talked)) && !v.linking && v.qr.empty();
     if (v.choosing && !v.linking) drawChooser(v);
     else if (v.linking || !v.qr.empty()) drawQr(v);
-    else if (v.card) drawCard(v);
-    else if (talked || (!cooking && !s_log.empty() && active && s_frame - s_lastMsg < 60 * 60)) drawChat(v);
+    else if (v.card) {  // une nouvelle fiche monte doucement
+        static const Card* last = nullptr;
+        static std::string title;
+        static int since = 0, seen = 0;
+        if (last != v.card || title != v.card->title || s_frame - seen > 1) since = s_frame;
+        last = v.card;
+        title = v.card->title;
+        seen = s_frame;
+        const float e = std::fmin(1, (s_frame - since) / 16.0f), rest = (1 - e) * (1 - e) * (1 - e);
+        if (rest > 0) slide(0, 40 * rest);
+        drawCard(v);
+        slide(0, 0);
+    } else if (talked || (!cooking && !s_log.empty() && active && s_frame - s_lastMsg < 60 * 60)) drawChat(v);
     else if (cooking) drawRecipeTop(v);
     else if (v.music) drawMusicTop(v);
     else if (v.pic[8]) drawPhoto(v);
     else drawClock(v);
-    drawGlow(v);
+    if (v.ringing || v.prefs.voice == 2) drawGlow(v);
+    else if (v.prefs.voice == 0) {
+        if (s_eye) shift(s_eye * 2, 0);  // l'onde passe devant le reste
+        wave(204);
+        if (s_eye) shift(s_eye, 0);
+    }
 }
 
 // ---------------------------------------------------------------- Écran du bas : toucher
@@ -732,6 +898,8 @@ static std::vector<Row> rows(const View& v)
 {
     static const char* SENS[] = {"Faible", "Normale", "Forte"};
     static const char* LANGS[] = {"Auto", "Français", "English", "Español", "Deutsch", "Italiano"};
+    static const char *FOND[] = {"Aurore", "Vif", "Uni"}, *VOIX[] = {"Onde", "Orbe", "Discrète"};
+    static const char *SON[] = {"Stéréo", "Surround", "Mono"}, *RING[] = {"Classique", "Douce", "Carillon", "Insistante"}, *REST[] = {"Jamais", "45 s", "2 min", "5 min"};
     static const char* PICK[] = {"Jamais", "Si plusieurs", "Toujours"};
     const Prefs& p = v.prefs;
     std::vector<Row> r = {
@@ -740,13 +908,22 @@ static std::vector<Row> rows(const View& v)
         {"Sensibilité du mot magique", SENS[p.sens], Action::Sens, Row::Value, 0},
         {"Continuer la conversation", "", Action::Follow, Row::Toggle, p.follow},
         {"Volume", "", Action::Volume, Row::Slider, p.volume},
+        {"Volume de la musique", std::to_string(p.music) + " %", Action::MusicVolume, Row::Value, 0},
+        {"Son", SON[p.output % 3], Action::SoundMode, Row::Value, 0},
+        {"Voix d'Alexa", "", Action::Speech, Row::Toggle, p.speech},
+        {"Sonnerie", RING[p.ring % 4], Action::Ring, Row::Value, 0},
         {"Images et infos (Internet)", "", Action::Cards, Row::Toggle, p.cards},
         {"Petits sons", "", Action::Sounds, Row::Toggle, p.sounds},
         {"Langue", LANGS[p.lang], Action::Language, Row::Value, 0},
         {"Thème clair", "", Action::Theme, Row::Toggle, p.light},
         {"Cadre photo au repos", "", Action::Photos, Row::Toggle, p.photos},
         {"Couleur", "", Action::Accent, Row::Dots, p.accent},
-        {"Éteindre l'écran au repos", "", Action::Dim, Row::Toggle, p.dim},
+        {"Effet verre", p.glass < 3 ? "Aucun" : p.glass < 45 ? "Léger" : p.glass < 80 ? "Moyen" : "Fort", Action::Glass, Row::Value, 0},
+        {"Fond", FOND[p.backdrop % 3], Action::Backdrop, Row::Value, 0},
+        {"Animation de la voix", VOIX[p.voice % 3], Action::VoiceFx, Row::Value, 0},
+        {"Grands caractères", "", Action::BigText, Row::Toggle, p.big},
+        {"Relief 3D (écran du haut)", "", Action::Depth, Row::Toggle, p.depth},
+        {"Éteindre l'écran au repos", REST[p.dim % 4], Action::Dim, Row::Value, 0},
         {"Changer de compte", v.profile, Action::SwitchProfile, Row::Value, 0},
         {"Photo du compte", "Changer", Action::ProfilePhoto, Row::Value, 0},
         {"Choix du compte au départ", PICK[p.pick], Action::PickAccount, Row::Value, 0},
@@ -992,8 +1169,8 @@ Action touch(const View& v, bool down, bool held, int x, int y)
 static void segment(const Rect& r, const char* const names[3], int sel)
 {
     float w = std::floor(r.w / 3);
-    round(r.x, r.y, r.w, r.h, 14, T.card);
-    round(r.x + sel * w + 2, r.y + 2, w - 3, r.h - 4, 12, T.accent);
+    slab(r.x, r.y, r.w, r.h, 14, T.card);
+    slab(r.x + sel * w + 2, r.y + 2, w - 3, r.h - 4, 12, T.accent);
     for (int i = 0; i < 3; i++) txt(names[i], r.x + i * w + w / 2, r.y + 6, Small, i == sel ? T.onAccent : T.sub, Center);
 }
 
@@ -1002,14 +1179,16 @@ static void drawHome(const View& v)
     const float cx = 160, cy = 56;
     bool stop = v.speaking || v.ringing;
     Color c = v.recording ? RED : !v.linked ? T.card2 : T.accent;
-    if (v.recording || v.speaking) {
+    const bool ball = v.prefs.voice == 1 && s_fx > 0.05f && !v.ringing;
+    if (ball) orb(cx, cy);
+    else if (v.recording || v.speaking) {
         float k = v.recording ? std::fmin(1, v.level * 2.5f) : 0.5f + 0.5f * std::sin(s_frame * 0.12f);
         glow(cx, cy, 42 + 11 * k, alpha(c, 50));
         glow(cx, cy, 40 + 6 * k, alpha(c, 80));
     } else
         disc(cx, cy, 42, mix(T.bg, c, 0.2f));
-    disc(cx, cy, 36, c);
-    Color ink = v.recording ? WHITE : v.linked ? T.onAccent : T.sub;
+    if (!ball) disc(cx, cy, 36, c);
+    Color ink = v.recording || ball ? WHITE : v.linked ? T.onAccent : T.sub;
     if (v.busy && v.linked && !stop)
         for (int i = 0; i < 3; i++) disc(cx - 13 + i * 13, cy - std::floor(5 * std::fmax(0, std::sin(s_frame * 0.14f - i * 0.8f))), 4, ink);
     else icon(stop ? I_STOP : I_MIC, cx, cy, 36, ink);
@@ -1031,7 +1210,7 @@ static void drawHome(const View& v)
         const Rect& r = cs[i];
         if (r.x > 320 || r.x + r.w < 0) continue;
         bool p = pressed(r);
-        round(r.x, r.y, r.w, r.h, 14, p ? T.accent : T.card);
+        slab(r.x, r.y, r.w, r.h, 14, p ? T.accent : T.card);
         txt(fit(v.quick[i], r.w - 20, Body), r.x + r.w / 2, r.y + 5, Body, p ? T.onAccent : T.text, Center);
     }
 }
@@ -1053,9 +1232,9 @@ static void drawPlayer(const View& v)
         p = std::fmin(1, std::fmax(0, (s_px - 20) / 280.0f));
         at = (long long)(v.lenMs * p);
     }
-    round(20, 95, 280, 6, 3, T.card2);
+    slab(20, 95, 280, 6, 3, T.card2);
     if (v.lenMs > 0) {
-        if (p * 280 > 6) round(20, 95, std::floor(280 * p), 6, 3, T.accent);
+        if (p * 280 > 6) slab(20, 95, std::floor(280 * p), 6, 3, T.accent);
         if (v.canSeek) disc(std::floor(20 + 280 * p), 98, s_seeking ? 10 : 7, T.accent);
         txt(clockText(at, true), 20, 106, Small, s_seeking ? T.accent : T.sub);
         txt(clockText(v.lenMs, true), 300, 106, Small, T.sub, Right);
@@ -1063,7 +1242,7 @@ static void drawPlayer(const View& v)
         txt(clockText(at, true), 20, 106, Small, T.sub);
         txt("En direct", 300, 106, Small, T.sub, Right);
     }
-    round(118, 103, 84, 20, 10, v.lyricsOn ? T.accent : T.card);
+    slab(118, 103, 84, 20, 10, v.lyricsOn ? T.accent : T.card);
     txt(v.lyricsBusy ? "..." : "Paroles", 160, 105, Small, v.lyricsOn ? T.onAccent : T.text, Center);
     // Commandes
     static const int IC[5] = {I_PREV, I_BACK10, 0, I_FWD10, I_NEXT};
@@ -1088,7 +1267,7 @@ static void drawMusic(const View& v)
         if (y < 0 || y > TAB_Y) continue;
         Rect r = {10, y, 300, rowH() - 5};
         bool me = (int)i == on && v.music;
-        round(r.x, r.y, r.w, r.h, 12, me ? T.soft : pressed(r) ? T.card2 : T.card);
+        slab(r.x, r.y, r.w, r.h, 12, me ? T.soft : pressed(r) ? T.card2 : T.card);
         icon(me ? I_WAVES : s_tab == 2 ? I_NOTE : I_RADIO, 30, y + 16, 20, me ? T.accent : T.sub);
         Raw raw;
         txt(fit(list[i], 250, Body), 48, y + 7, Body, T.text);
@@ -1097,7 +1276,7 @@ static void drawMusic(const View& v)
         txt(s_tab == 2 ? "Mets tes MP3 dans le dossier" : "Aucune radio", 160, 90, Body, T.sub, Center);
         if (s_tab == 2) txt(v.pc ? "Musique de Windows." : "« music » de la carte SD.", 160, 108, Body, T.sub, Center);
     }
-    rect(0, 0, 320, 37, T.bg);
+    backdrop(0, 37);
     const char* N[] = {"Lecture", "Radios", v.pc ? "Mes MP3" : "Carte SD"};
     segment(R_SEG, N, s_tab);
 }
@@ -1121,9 +1300,9 @@ static void drawTimers(const View& v)
         snprintf(b, sizeof(b), "%02d", s_alarm % 60);
         txt(b, 243, 43, Big, T.text, Center);
         knob(290, I_ADD);
-        round(R_ASET.x, R_ASET.y, R_ASET.w, R_ASET.h, 15, pressed(R_ASET) ? mix(T.accent, T.text, 0.3f) : T.accent);
+        slab(R_ASET.x, R_ASET.y, R_ASET.w, R_ASET.h, 15, pressed(R_ASET) ? mix(T.accent, T.text, 0.3f) : T.accent);
         txt("Mettre l'alarme", R_ASET.x + R_ASET.w / 2, R_ASET.y + 6, Body, T.onAccent, Center);
-        round(R_RSET.x, R_RSET.y, R_RSET.w, R_RSET.h, 15, pressed(R_RSET) ? T.card2 : T.card);
+        slab(R_RSET.x, R_RSET.y, R_RSET.w, R_RSET.h, 15, pressed(R_RSET) ? T.card2 : T.card);
         txt("Rappel...", R_RSET.x + R_RSET.w / 2, R_RSET.y + 6, Body, T.text, Center);
         for (int i = 0; i < (int)v.alerts.size(); i++) {
             Rect r = alertRect(i);
@@ -1135,9 +1314,9 @@ static void drawTimers(const View& v)
         char c[8];
         snprintf(c, sizeof(c), ".%lld", v.chronoMs / 100 % 10);
         txt(clockText(v.chronoMs, true) + c, 160, 58, Big, T.text, Center);
-        round(R_CGO.x, R_CGO.y, R_CGO.w, R_CGO.h, 21, v.chronoOn ? T.card2 : T.accent);
+        slab(R_CGO.x, R_CGO.y, R_CGO.w, R_CGO.h, 21, v.chronoOn ? T.card2 : T.accent);
         icon(v.chronoOn ? I_PAUSE : I_PLAY, R_CGO.x + 42, R_CGO.y + 21, 20, v.chronoOn ? T.text : T.onAccent);
-        round(R_CZERO.x, R_CZERO.y, R_CZERO.w, R_CZERO.h, 21, pressed(R_CZERO) ? T.card2 : T.card);
+        slab(R_CZERO.x, R_CZERO.y, R_CZERO.w, R_CZERO.h, 21, pressed(R_CZERO) ? T.card2 : T.card);
         txt("Zéro", R_CZERO.x + 42, R_CZERO.y + 12, Body, T.text, Center);
         return;
     }
@@ -1146,12 +1325,12 @@ static void drawTimers(const View& v)
     disc(198, 64, 20, pressed(R_PLUS) ? T.card2 : T.card);
     icon(I_ADD, 198, 64, 20, T.text);
     txt(clockText(s_timer * 1000LL), 117, 42, s_timer >= 3600 ? Title : Big, T.text, Center);
-    round(R_START.x, R_START.y, R_START.w, R_START.h, 20, pressed(R_START) ? mix(T.accent, T.text, 0.3f) : T.accent);
+    slab(R_START.x, R_START.y, R_START.w, R_START.h, 20, pressed(R_START) ? mix(T.accent, T.text, 0.3f) : T.accent);
     txt("Lancer", R_START.x + R_START.w / 2, R_START.y + 11, Body, T.onAccent, Center);
     for (int i = 0; i < 7; i++) {
         Rect r = preset(i);
         bool p = pressed(r);
-        round(r.x, r.y, r.w, r.h, 14, p ? T.accent : T.card);
+        slab(r.x, r.y, r.w, r.h, 14, p ? T.accent : T.card);
         txt(PRESET_NAMES[i], r.x + r.w / 2, r.y + 6, Small, p ? T.onAccent : T.text, Center);
     }
     for (int i = 0; i < (int)v.alerts.size(); i++) {
@@ -1168,7 +1347,7 @@ static void drawDevices(const View& v)
         if (y < -40 || y > TAB_Y) continue;
         bool on = (int)i == v.sel;
         Rect r = {10, y, 300, rowH() - 5};
-        round(r.x, r.y, r.w, r.h, 13, on ? T.soft : pressed(r) ? T.card2 : T.card);
+        slab(r.x, r.y, r.w, r.h, 13, on ? T.soft : pressed(r) ? T.card2 : T.card);
         disc(32, y + 20, 14, on ? T.accent : T.card2);
         icon(I_SPEAKER, 32, y + 20, 20, on ? T.onAccent : T.text);
         txt(fit(v.devices[i].name, 205, Body), 54, y + 3, Body, T.text);
@@ -1176,10 +1355,10 @@ static void drawDevices(const View& v)
         txt(fit(v.devices[i].sub, 210, Small), 67, y + 20, Small, T.sub);
         if (on) icon(I_CHECK, 290, y + 20, 20, T.accent);
     }
-    rect(0, 0, 320, 40, T.bg);
+    backdrop(0, 40);
     icon(I_LEFT, 22, 21, 20, T.text);
     txt("Appareils", 40, 9, Title, T.text);
-    round(208, 8, 104, 27, 13, T.card);
+    slab(208, 8, 104, 27, 13, T.card);
     icon(I_REFRESH, 224, 21, 20, T.accent);
     txt("Actualiser", 270, 14, Small, T.text, Center);
     if (v.devices.empty()) txt("Relie d'abord ton compte.", 160, 100, Body, T.sub, Center);
@@ -1191,7 +1370,7 @@ static void drawSettings(const View& v)
     for (auto& x : rows(v)) {
         if (y > -40 && y < TAB_Y) {
             Rect rr = {10, y, 300, rowH() - 5};
-            round(rr.x, rr.y, rr.w, rr.h, 13, pressed(rr) && x.look != Row::Slider ? T.card2 : T.card);
+            slab(rr.x, rr.y, rr.w, rr.h, 13, pressed(rr) && x.look != Row::Slider ? T.card2 : T.card);
             const float room = x.look == Row::Toggle ? 226 : x.look == Row::Slider ? 118 : x.look == Row::Dots ? 146 : x.look == Row::Value ? 252 - std::fmin(150, wid(x.value, Body)) : 270;
             txt(fit(x.label, room, Body), 24, y + 11, Body, x.look == Row::Button ? RED : T.text);
             float cy = y + 19;
@@ -1203,8 +1382,8 @@ static void drawSettings(const View& v)
                 break;
             case Row::Slider: {
                 float k = std::floor(140 * x.on / 100.0f);
-                round(150, cy - 3, 140, 6, 3, T.card2);
-                if (k > 6) round(150, cy - 3, k, 6, 3, T.accent);
+                slab(150, cy - 3, 140, 6, 3, T.card2);
+                if (k > 6) slab(150, cy - 3, k, 6, 3, T.accent);
                 disc(150 + k, cy, 9, T.accent);
                 break;
             }
@@ -1223,7 +1402,7 @@ static void drawSettings(const View& v)
         y += rowH();
     }
     if (y < TAB_Y) txt((v.pc ? "ALXamz pour PC, non officiel - " : "ALXamz, non officiel - ") + v.build, 160, y + 2, Small, T.sub, Center);
-    rect(0, 0, 320, 40, T.bg);
+    backdrop(0, 40);
     txt("Réglages", 16, 9, Title, T.text);
 }
 
@@ -1231,11 +1410,11 @@ static void drawMore()
 {
     for (int i = 0; i < TILE_COUNT; i++) {
         Rect r = tile(i);
-        round(r.x, r.y, r.w, r.h, 16, pressed(r) ? T.card2 : T.card);
+        slab(r.x, r.y, r.w, r.h, 16, pressed(r) ? T.card2 : T.card);
         icon(TILES[i].icon, r.x + r.w / 2, r.y + 16, 20, T.accent);
         txt(TILES[i].name, r.x + r.w / 2, r.y + 28, Small, T.text, Center);
     }
-    rect(0, 0, 320, 40, T.bg);
+    backdrop(0, 40);
     txt("Plus", 16, 9, Title, T.text);
 }
 
@@ -1247,7 +1426,7 @@ static void drawHomePage(const View& v)
     icon(I_LEFT, 22, 21, 20, T.text);
     txt(fit(h.name, 260, Title), 40, 9, Title, T.text);
     if (h.power) {
-        round(10, 44, 300, 36, 13, h.on ? T.soft : T.card);
+        slab(10, 44, 300, 36, 13, h.on ? T.soft : T.card);
         txt(h.on ? "Allumé" : "Éteint", 26, 53, Body, T.text);
         toggle(260, 51, h.on);
     } else
@@ -1263,15 +1442,15 @@ static void drawHomePage(const View& v)
             txt(h.target > 0 ? b : "--", 160, 82, Big, T.text, Center);
         } else {
             const int p = h.bright < 0 ? 100 : h.bright;
-            round(74, 101, 172, 6, 3, T.card2);
-            round(74, 101, std::fmax(6, 172 * p / 100), 6, 3, T.accent);
+            slab(74, 101, 172, 6, 3, T.card2);
+            slab(74, 101, std::fmax(6, 172 * p / 100), 6, 3, T.accent);
             txt(std::to_string(p) + " %", 160, 110, Small, T.sub, Center);
         }
     }
     if (h.color)
         for (int i = 0; i < 8; i++) disc(32 + i * 37, 141, 14, hex(COLORS[i].rgb));
     if (h.white)
-        for (int i = 0; i < 5; i++) round(14 + i * 59, 164, 54, 22, 11, hex(WHITES[i].rgb));
+        for (int i = 0; i < 5; i++) slab(14 + i * 59, 164, 54, 22, 11, hex(WHITES[i].rgb));
 }
 
 static void drawRecipe(const View& v)
@@ -1283,17 +1462,17 @@ static void drawRecipe(const View& v)
     txt(fit(r.title, 225, Title), 40, 9, Title, T.text);
     icon(v.favorite ? I_STAR : I_STAR_OFF, 296, 21, 20, v.favorite ? T.accent : T.sub);
     txt(v.step ? "Étape " + std::to_string(v.step) + " sur " + std::to_string(n) : "Ingrédients", 160, 44, Body, T.sub, Center);
-    round(40, 70, 240, 6, 3, T.card2);
-    if (v.step) round(40, 70, std::floor(240.0f * v.step / n), 6, 3, T.accent);
+    slab(40, 70, 240, 6, 3, T.card2);
+    if (v.step) slab(40, 70, std::floor(240.0f * v.step / n), 6, 3, T.accent);
     const int sec = v.step ? recipe::timerIn(r.steps[v.step - 1]) : 0;
     if (!v.step || sec) {
-        round(R_BIG.x, R_BIG.y, R_BIG.w, R_BIG.h, 17, pressed(R_BIG) ? T.card2 : T.soft);
+        slab(R_BIG.x, R_BIG.y, R_BIG.w, R_BIG.h, 17, pressed(R_BIG) ? T.card2 : T.soft);
         icon(v.step ? I_TIMER : I_CART, 64, 105, 20, T.accent);
         txt(v.step ? "Minuteur de " + clockText(sec * 1000LL) : "Ajouter à ma liste de courses", 80, 96, Body, T.text);
     }
     const bool last = v.step >= n;
     auto key = [&](const Rect& k, int ic, const char* label, bool on, bool main) {
-        round(k.x, k.y, k.w, k.h, 18, main ? T.accent : pressed(k) ? T.card2 : T.card);
+        slab(k.x, k.y, k.w, k.h, 18, main ? T.accent : pressed(k) ? T.card2 : T.card);
         Color c = main ? T.onAccent : on ? T.text : T.card2;
         icon(ic, k.x + k.w / 2, k.y + 19, 20, c);
         txt(label, k.x + k.w / 2, k.y + 32, Small, c, Center);
@@ -1312,7 +1491,7 @@ static void drawList(const View& v)
         const ListRow& w = l.rows[i];
         Rect r = {10, y, 300, rowH() - 5};
         bool lit = w.look == ListRow::Toggle && w.on;
-        round(r.x, r.y, r.w, r.h, 13, lit ? T.soft : pressed(r) ? T.card2 : T.card);
+        slab(r.x, r.y, r.w, r.h, 13, lit ? T.soft : pressed(r) ? T.card2 : T.card);
         const bool check = w.look == ListRow::Check;
         if (!check) disc(32, y + 20, 14, lit ? T.accent : T.card2);
         if (check) icon(w.on ? I_BOXED : I_BOX, 32, y + 20, 20, w.on ? T.accent : T.text);
@@ -1347,7 +1526,7 @@ static void drawList(const View& v)
             for (size_t i = 0; i < lines.size(); i++) txt(lines[i], 160, 100 - lines.size() * 9 + i * 18, Body, T.sub, Center);
         }
     }
-    rect(0, 0, 320, 40, T.bg);
+    backdrop(0, 40);
     const bool sub = s_page > More;
     if (sub) icon(I_LEFT, 22, 21, 20, T.text);
     const std::string button = L(l.button);
@@ -1355,7 +1534,7 @@ static void drawList(const View& v)
     Raw named(s_page == Items || s_page == SkillPage);
     txt(fit(l.title, 290 - bw - (sub ? 24 : 0), Title), sub ? 40 : 16, 9, Title, T.text);
     if (bw > 0) {
-        round(312 - bw, 8, bw, 27, 13, pressed(R_LBTN) ? T.accent : T.card);
+        slab(312 - bw, 8, bw, 27, 13, pressed(R_LBTN) ? T.accent : T.card);
         gfx::text(button, 312 - bw / 2, 14, Small, l.loading ? T.sub : T.text, Center);
     }
 }
@@ -1363,18 +1542,20 @@ static void drawList(const View& v)
 static void drawBottom(const View& v)
 {
     screen(false, T.bg);
+    s_top = false;
+    backdrop(0, 240);
     if (v.choosing && !v.linking) return drawChooserBottom(v);
     if (v.linking) {
         txt("Relier ton compte", 160, 14, Title, T.text, Center);
         static const char* S[] = {"Scanne le QR code du haut.", "Connecte-toi sur le site d'Amazon.", "Colle l'adresse de la page d'arrivée."};
         for (int i = 0; i < 3; i++) {
             float y = 52 + i * 40;
-            round(14, y, 292, 34, 15, T.card);
+            slab(14, y, 292, 34, 15, T.card);
             disc(34, y + 17, 11, T.accent);
             txt(std::to_string(i + 1), 34, y + 8, Body, T.onAccent, Center);
             txt(S[i], 54, y + 8, Body, T.text);
         }
-        round(R_CLOSE.x, R_CLOSE.y, R_CLOSE.w, R_CLOSE.h, 19, pressed(R_CLOSE) ? T.accent : T.card2);
+        slab(R_CLOSE.x, R_CLOSE.y, R_CLOSE.w, R_CLOSE.h, 19, pressed(R_CLOSE) ? T.accent : T.card2);
         txt("Fermer", 160, R_CLOSE.y + 10, Body, T.text, Center);
         return;
     }
@@ -1382,10 +1563,23 @@ static void drawBottom(const View& v)
         txt(fit(v.qrTitle, 300, Title), 160, 14, Title, T.text, Center);
         auto lines = wrap(v.qrHelp, 280, Body);
         for (size_t i = 0; i < lines.size() && i < 6; i++) txt(lines[i], 160, 52 + i * 19, Body, T.sub, Center);
-        round(R_CLOSE.x, R_CLOSE.y, R_CLOSE.w, R_CLOSE.h, 19, pressed(R_CLOSE) ? T.accent : T.card2);
+        slab(R_CLOSE.x, R_CLOSE.y, R_CLOSE.w, R_CLOSE.h, 19, pressed(R_CLOSE) ? T.accent : T.card2);
         txt("Fermer", 160, R_CLOSE.y + 10, Body, T.text, Center);
         return;
     }
+    // La page arrive en glissant : de côté entre onglets, d'en bas pour une sous-page.
+    static Page before = Home;
+    static int since = -100;
+    static float fromX = 0, fromY = 0;
+    if (s_page != before) {
+        const int a = tabOf(before), b = tabOf(s_page);
+        fromX = a == b ? 0 : b > a ? 46 : -46;
+        fromY = a == b ? (s_page > More && before <= More ? 34 : -20) : 0;
+        since = s_frame;
+        before = s_page;
+    }
+    const float e = std::fmin(1, (s_frame - since) / 15.0f), rest = (1 - e) * (1 - e) * (1 - e);
+    if (rest > 0) slide(fromX * rest, fromY * rest);
     switch (s_page) {
     case More: drawMore(); break;
     case RecipePage: drawRecipe(v); break;
@@ -1397,9 +1591,10 @@ static void drawBottom(const View& v)
     case SettingsPage: drawSettings(v); break;
     case Devices: drawDevices(v); break;
     }
+    slide(0, 0);
     // Onglets : l'onglet choisi s'élargit et montre son nom.
-    rect(0, TAB_Y - 1, 320, 47, T.bg);
-    round(8, TAB_Y + 2, 304, 40, 20, T.card);
+    backdrop(TAB_Y - 1, 240);
+    slab(8, TAB_Y + 2, 304, 40, 20, T.card);
     static const char* N[] = {"Accueil", "Musique", "Maison", "Minuteurs", "Plus"};
     static const int IC[] = {I_HOME, I_NOTE, I_HOUSE, I_TIMER, I_APPS};
     float x = 8;
@@ -1408,7 +1603,7 @@ static void drawBottom(const View& v)
         s_tabW[i] += ((on ? 104 : 50) - s_tabW[i]) * 0.3f;
         if (std::fabs((on ? 104 : 50) - s_tabW[i]) < 0.6f) s_tabW[i] = on ? 104 : 50;
         float w = s_tabW[i], cy = TAB_Y + 22;
-        if (w > 52) round(x + 4, TAB_Y + 6, w - 8, 32, 16, alpha(T.soft, (int)std::fmin(255, (w - 50) * 4.8f)));
+        if (w > 52) slab(x + 4, TAB_Y + 6, w - 8, 32, 16, alpha(T.soft, (int)(std::fmin(255, (w - 50) * 4.8f) * (T.soft >> 24) / 255)));
         if (on && w > 96) {
             float tw = wid(N[i], Small) + 24, l = x + (w - tw) / 2;
             icon(IC[i], l + 9, cy, 20, T.accent);
@@ -1425,10 +1620,31 @@ void draw(const View& v)
 {
     s_frame++;
     theme(v.prefs);
+    feel(v);
     s_scroll[s_page] = std::fmin(s_scroll[s_page], maxScroll(v));
     s_strip = std::fmin(s_strip, std::fmax(0, v.alerts.size() * 152 + 16.0f - 320));
+    if (s_big != (v.prefs.big != 0)) {
+        s_big = v.prefs.big;
+        for (auto& l : s_log) {
+            const float born = l.born;
+            l = lay(l.who, std::string(l.text));
+            l.born = born;
+        }
+        measure();
+        s_chat = 0;
+    }
     begin();
+    // Pas de relief pour un QR code : le téléphone verrait les deux images à la fois.
+    const float relief = stereo(v.prefs.depth && !v.linking && v.qr.empty());
+    s_eye = std::floor(relief * 3 + 0.5f);
     drawTop(v);
+    if (s_eye > 0) {
+        s_eye = -s_eye;
+        rightEye();
+        drawTop(v);
+    }
+    s_eye = 0;
+    slide(0, 0);
     drawBottom(v);
     end();
 }

@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="titre">Collega il PC</string>
+    <string name="aide">Sul PC: Impostazioni, attiva Telecomando, poi Collega un telefono.</string>
+    <string name="chercher">Cerca il PC</string>
+    <string name="adresse">Scrivi l’indirizzo del PC</string>
+    <string name="ou">È mostrato sul PC, in «Collega un telefono».</string>
+    <string name="relier">Collega</string>
+    <string name="annuler">Annulla</string>
+    <string name="cherche">Ricerca del PC sulla Wi-Fi…</string>
+    <string name="absent">PC non trovato.\n\n1. Sul PC: Impostazioni, attiva Telecomando.\n2. In «Collega un telefono», clicca «Sblocca il firewall».\n3. Metti il telefono sulla stessa Wi-Fi (non la rete ospiti, niente VPN).</string>
+    <string name="faux">Indirizzo errato. Assomiglia a 192.168.1.20.</string>
+    <string name="remplacer">Sostituire il PC già collegato con questo?</string>
+    <string name="oui">Sostituisci</string>
+    <string name="plusieurs">Quale PC?</string>
+</resources>

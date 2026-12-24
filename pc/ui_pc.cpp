@@ -1,10 +1,13 @@
 // Interface de la version PC : une seule fenêtre, menu à gauche, page au centre, fiche à droite, lecteur en bas.
 // Tout est redessiné à chaque image. Chaque élément dessiné déclare sa zone cliquable, utilisée à l'image suivante.
 #include "ui.h"
+#include "remote.h"
+#include "qrcodegen.h"
 #include "3ds.h"
 #include "gfx.h"
 #include "gfx_pc.h"
 #include "images.h"
+#include "lang.h"
 #include "platform.h"
 #include "util.h"
 #include "window.h"
@@ -28,10 +31,12 @@ enum Ico {
     I_FWD10 = 0xe056, I_PERSON = 0xe7fd, I_SYNC = 0xe627, I_SEND = 0xe163, I_EDIT = 0xe3c9, I_LINK = 0xe89e, I_BULB = 0xe0f0, I_IDEA = 0xe8b6
 };
 
-struct Theme { Color bg, side, card, card2, line, text, sub, accent, onAccent, soft, glow1, glow2; bool light; };
+struct Theme { Color bg, side, card, card2, line, text, sub, accent, onAccent, soft, glow1, glow2; bool light; Color glow3, solid, pane; bool glass; };  // solid : bulles et menus, toujours lisibles ; pane : teinte du verre
 static Theme T;
 static const Color ACCENTS[] = {rgb(0x4C, 0xB4, 0xFF), rgb(0x8B, 0x7C, 0xFF), rgb(0xFF, 0x7A, 0x9A), rgb(0x45, 0xD0, 0x8A), rgb(0xFF, 0xAE, 0x3D)};
 static const Color RED = rgb(0xF0, 0x55, 0x55), WHITE = rgb(255, 255, 255), BLACK = rgb(0, 0, 0), PAPER = rgb(0xFF, 0xE0, 0x82), INK = rgb(0x3A, 0x2F, 0x08);
+static int s_slide;
+static float s_slideAt;
 static void theme(const Prefs& p)
 {
     const Color a = ACCENTS[p.accent % 5];
@@ -46,34 +51,82 @@ static void theme(const Prefs& p)
         T.glow1 = mix(rgb(0x0A, 0x2C, 0x40), a, 0.10f);
         T.glow2 = mix(rgb(0x0A, 0x24, 0x40), a, 0.08f);
     }
+    const float g = s_slide == 5 ? s_slideAt : p.glass / 100.0f;  // le réglage se voit pendant qu'on le déplace
+    T.solid = T.card2;
+    T.glow3 = T.bg;
+    if (p.backdrop == 1) {  // fond vif : trois teintes voisines de la couleur choisie
+        const Color violet = rgb(0x7A, 0x4C, 0xFF), rose = rgb(0xE8, 0x4C, 0xC8), k = p.light ? WHITE : BLACK;
+        T.glow1 = mix(k, a, p.light ? 0.42f : 0.42f);
+        T.glow2 = mix(k, violet, p.light ? 0.28f : 0.36f);
+        T.glow3 = mix(k, rose, p.light ? 0.24f : 0.28f);
+    } else if (p.backdrop == 2) T.glow1 = T.glow2 = T.bg;
+    T.glass = g > 0.02f;
+    T.pane = alpha(T.light ? rgb(0xFC, 0xFD, 0xFF) : rgb(0x26, 0x28, 0x30), (int)(238 - (T.light ? 150 : 176) * g));
+    if (!T.glass) return;
+    // Sur du verre, les surfaces sont des voiles clairs (ou sombres) posés dessus.
+    const Color veil = T.light ? rgb(0x18, 0x30, 0x58) : WHITE;
+    T.card = alpha(veil, T.light ? 15 : 24);
+    T.card2 = alpha(veil, T.light ? 30 : 46);
+    T.line = alpha(veil, T.light ? 16 : 26);
+    T.soft = alpha(p.light ? mix(a, BLACK, 0.1f) : a, p.light ? 62 : 88);
 }
 static Color hex(unsigned c) { return rgb(c >> 16 & 255, c >> 8 & 255, c & 255); }
 
 // ---------------------------------------------------------------- Texte
 constexpr float MID[] = {8.6f, 10.7f, 14, 20.5f, 38.4f};  // du haut de la ligne au milieu des majuscules
-static void label(const std::string& s, float x, float cy, Font f, Color c, Align a = Left) { text(s, x, cy - MID[f], f, c, a); }
+// s_raw : contenu (noms, notes, paroles, réponses), jamais traduit.
+static bool s_raw = false;
+struct Raw {
+    bool was = s_raw;
+    Raw() { s_raw = true; }
+    ~Raw() { s_raw = was; }
+};
+static std::unordered_map<std::string, std::string> s_said;
+static std::string L(const std::string& s)
+{
+    if (s_raw || !lang::current()) return s;
+    bool letters = false;
+    for (unsigned char c : s) letters = letters || (c >= 'A' && c <= 'z') || c >= 0xC3;
+    if (!letters) return s;
+    auto it = s_said.find(s);
+    if (it != s_said.end()) return it->second;
+    if (s_said.size() > 900) s_said.clear();
+    return s_said[s] = lang::tr(s);
+}
+static float wid(const std::string& s, Font f) { return width(L(s), f); }
+static void label0(const std::string& s, float x, float cy, Font f, Color c, Align a = Left) { text(s, x, cy - MID[f], f, c, a); }
+static void label(const std::string& s, float x, float cy, Font f, Color c, Align a = Left) { label0(L(s), x, cy, f, c, a); }
 static std::string cut(std::string s)
 {
     while (!s.empty() && (s.back() & 0xC0) == 0x80) s.pop_back();
     if (!s.empty()) s.pop_back();
     return s;
 }
-static std::string fit(const std::string& in, float w, Font f)
+static std::string fit(const std::string& fr, float w, Font f)
 {
-    if (width(in, f) <= w) return in;
+    const std::string in = L(fr);
+    Raw raw;
+    if (wid(in, f) <= w) return in;
     static std::unordered_map<std::string, std::string> cache;
     const std::string key = in + "\n" + std::to_string((int)w) + "/" + std::to_string(f);
     auto it = cache.find(key);
     if (it != cache.end()) return it->second;
     std::string s = in;
-    while (!s.empty() && width(s + "…", f) > w) s = cut(s);
+    while (!s.empty() && wid(s + "…", f) > w) s = cut(s);
     while (!s.empty() && s.back() == ' ') s.pop_back();
     if (cache.size() > 800) cache.clear();
     return cache[key] = s + "…";
 }
 typedef std::vector<std::string> Lines;
-static const Lines& wrap(const std::string& s, float maxW, Font f)
+static std::string fit0(const std::string& s, float w, Font f)
 {
+    Raw raw;
+    return fit(s, w, f);
+}
+static const Lines& wrap(const std::string& fr, float maxW, Font f)
+{
+    const std::string s = L(fr);
+    Raw raw;
     static std::unordered_map<std::string, Lines> cache;
     const std::string key = s + "\n" + std::to_string((int)maxW) + "/" + std::to_string(f);
     auto it = cache.find(key);
@@ -83,13 +136,13 @@ static const Lines& wrap(const std::string& s, float maxW, Font f)
     auto flush = [&]() {
         if (word.empty()) return;
         std::string c = line.empty() ? word : line + " " + word;
-        if (width(c, f) > maxW && !line.empty()) {
+        if (wid(c, f) > maxW && !line.empty()) {
             out.push_back(line);
             c = word;
         }
-        while (width(c, f) > maxW && c.size() > 4) {
+        while (wid(c, f) > maxW && c.size() > 4) {
             std::string a = c;
-            while (a.size() > 4 && width(a, f) > maxW) a = cut(a);
+            while (a.size() > 4 && wid(a, f) > maxW) a = cut(a);
             out.push_back(a);
             c.erase(0, a.size());
         }
@@ -119,6 +172,11 @@ static float para(const std::string& s, float x, float y, float w, Font f, Color
     const int n = std::min((int)l.size(), most);
     for (int i = 0; draw && i < n; i++) text(i == most - 1 && (int)l.size() > most ? fit(l[i] + " " + l[i + 1], w, f) : l[i], x, y + i * step, f, c);
     return n * step;
+}
+static float para0(const std::string& s, float x, float y, float w, Font f, Color c, float step, int most = 1000, bool draw = true)
+{
+    Raw raw;
+    return para(s, x, y, w, f, c, step, most, draw);
 }
 static std::string clockText(long long ms, bool up = false)
 {
@@ -259,7 +317,10 @@ static void scrollEnd(int id, const Rect& r, float bottom)
 // ---------------------------------------------------------------- Petits éléments
 static void panel(const Rect& r, float rad, Color fill, bool line = true)
 {
-    if (line) {
+    if (line && T.glass) {
+        round(r.x, r.y, r.w, r.h, rad, fill);
+        stroke(r.x, r.y, r.w, r.h, rad, 1, T.line);
+    } else if (line) {
         round(r.x, r.y, r.w, r.h, rad, T.line);
         const Rect i = r.less(1);
         round(i.x, i.y, i.w, i.h, rad - 1, fill);
@@ -273,14 +334,14 @@ static bool cardButton(const Rect& r, Fn fn, float rad = 14)  // carte cliquable
     return on;
 }
 enum Style { Primary, Normal, Ghost, Danger };
-static float buttonW(const std::string& s, int ico) { return width(s, Body) + 32 + (ico ? 24 : 0); }
+static float buttonW(const std::string& s, int ico) { return wid(s, Body) + 32 + (ico ? 24 : 0); }
 static void button(const Rect& r, const std::string& s, int ico, Style st, Fn fn)
 {
     const bool on = hit(r, std::move(fn));
     const Color c = st == Primary ? T.accent : st == Danger ? RED : st == Ghost ? (on ? T.card2 : 0) : T.card2, ink = st == Primary ? T.onAccent : st == Danger ? WHITE : T.text;
     if (c >> 24) round(r.x, r.y, r.w, r.h, r.h / 2, on && st != Ghost ? mix(c, st == Normal ? T.text : T.light ? BLACK : WHITE, 0.12f) : c);
     const std::string t = fit(s, r.w - (ico ? 40 : 16), Body);
-    const float w = width(t, Body) + (ico ? 26 : 0), x = r.x + (r.w - w) / 2;
+    const float w = wid(t, Body) + (ico ? 26 : 0), x = r.x + (r.w - w) / 2;
     if (ico) icon(ico, x + 9, r.y + r.h / 2, 20, ink);
     label(t, x + (ico ? 26 : 0), r.y + r.h / 2, Body, ink);
 }
@@ -291,13 +352,25 @@ static void iconButton(float cx, float cy, float r, int ico, int size, Color ink
     else if (on) disc(cx, cy, r, T.card2);
     icon(ico, cx, cy, size, ink);
 }
-static void toggle(float x, float cy, bool on, bool hot = false)
+static float s_move = 0;           // 1 au début d'une ouverture, puis 0 : décalage des panneaux
+static std::map<std::string, float> s_knobs;
+static void toggle(float x, float cy, bool on, bool hot = false, const std::string& id = "")
 {
+    float k = on;
+    if (!id.empty()) {  // le bouton glisse
+        auto it = s_knobs.emplace(id, on).first;
+        it->second += (k - it->second) * 0.3f;
+        if (std::fabs(k - it->second) < 0.02f) it->second = k;
+        else s_anim = true;
+        k = it->second;
+        const Color off = hot ? mix(T.card2, T.sub, 0.3f) : T.card2, lit = hot ? mix(T.accent, WHITE, 0.15f) : T.accent;
+        round(x, cy - 12, 44, 24, 12, mix(off, lit, k));
+        disc(x + 12 + 20 * k, cy, 8.5f, mix(T.sub, T.onAccent, k));
+        return;
+    }
     round(x, cy - 12, 44, 24, 12, on ? (hot ? mix(T.accent, WHITE, 0.15f) : T.accent) : hot ? mix(T.card2, T.sub, 0.3f) : T.card2);
     disc(x + (on ? 32 : 12), cy, 8.5f, on ? T.onAccent : T.sub);
 }
-static int s_slide = 0;  // curseur tenu, et sa valeur
-static float s_slideAt = 0;
 static float slider(int id, const Rect& r, float v, std::function<void(float, Action&)> done, bool live = true)
 {
     if (live) {
@@ -320,11 +393,11 @@ static float slider(int id, const Rect& r, float v, std::function<void(float, Ac
 static float segments(float x, float y, const std::vector<std::string>& names, int sel, std::function<Fn(int)> fn)
 {
     float w = 8;
-    for (auto& n : names) w += width(n, Body) + 28;
+    for (auto& n : names) w += wid(n, Body) + 28;
     round(x, y, w, 38, 12, T.card2);
     float at = x + 4;
     for (size_t i = 0; i < names.size(); i++) {
-        const float iw = width(names[i], Body) + 28;
+        const float iw = wid(names[i], Body) + 28;
         const bool on = hit({at, y + 4, iw, 30}, fn(i));
         if ((int)i == sel) round(at, y + 4, iw, 30, 9, T.light ? WHITE : T.accent);
         label(names[i], at + iw / 2, y + 19, Body, (int)i == sel ? (T.light ? T.text : T.onAccent) : on ? T.text : T.sub, Center);
@@ -352,7 +425,7 @@ static void avatar(const ProfileRow& p, float cx, float cy, float r)
 static void primeTag(int prime, float cx, float cy)  // simple indication : pastille verte si l'abonnement est actif
 {
     const char* t = prime == 1 ? "Prime actif" : prime == 0 ? "Sans Prime" : "Prime : inconnu";
-    const float w = width(t, Small) + 30, x = cx - w / 2;
+    const float w = wid(t, Small) + 30, x = cx - w / 2;
     round(x, cy - 11, w, 22, 11, prime == 1 ? rgb(0x14, 0x6E, 0xB4) : T.card2);
     disc(x + 13, cy, 4, prime == 1 ? rgb(0x45, 0xD0, 0x8A) : T.sub);
     label(t, x + 22, cy, Small, prime == 1 ? WHITE : T.sub);
@@ -362,8 +435,14 @@ static void ring(float cx, float cy, float r, float t)  // l'anneau de l'applica
     if (t > 0.02f) disc(cx, cy, r * 0.62f, alpha(T.accent, (int)std::min(255.0f, 40 + 300 * t)));
     arc(cx, cy, r, r * 0.3f, 1, T.accent);
 }
+static void sheet(const Rect& r, float rad)  // fenêtre au-dessus du reste : verre plus dense, pour rester lisible
+{
+    if (!T.glass) return panel(r, rad, T.card);
+    frosted(r.x, r.y, r.w, r.h, rad, alpha(T.pane, std::max(T.light ? 190u : 165u, T.pane >> 24)), T.light);
+}
 static void glass(const Rect& r, float rad)  // surface flottante, posée sur le fond flou
 {
+    if (T.glass) return frosted(r.x, r.y, r.w, r.h, rad, T.pane, T.light);
     round(r.x, r.y, r.w, r.h, rad, T.light ? rgb(0x20, 0x40, 0x60, 26) : rgb(255, 255, 255, 30));
     const Rect i = r.less(1);
     round(i.x, i.y, i.w, i.h, rad - 1, alpha(T.side, T.light ? 238 : 236));
@@ -380,7 +459,7 @@ static bool pill(const Rect& r, const std::string& s, int ico, Fn fn, bool on = 
     label(fit(s, r.w - (ico ? 46 : 26), Body), r.x + (ico ? 38 : 16), r.y + r.h / 2, Body, on ? T.onAccent : T.text);
     return hot;
 }
-static float pillW(const std::string& s, int ico) { return width(s, Body) + (ico ? 56 : 32); }
+static float pillW(const std::string& s, int ico) { return wid(s, Body) + (ico ? 56 : 32); }
 static void shadow(const Rect& r, float rad)
 {
     for (int i = 6; i > 0; i--) round(r.x - i * 3, r.y - i * 3 + 6, r.w + i * 6, r.h + i * 6, rad + i * 3, rgb(0, 0, 0, T.light ? 7 : 20));
@@ -458,7 +537,7 @@ struct Message { Bubble::Who who; std::string text; long long at; std::string im
 static std::deque<Message> s_log;
 static std::string s_toast;
 static long long s_toastUntil = 0;
-static bool s_toastBad = false;
+static bool s_toastBad = false, s_toastAlways = false;  // toujours : même si la conversation est visible
 constexpr const char* VOICE = "(message vocal)";
 static bool s_center = true;        // la conversation est visible à côté du panneau
 constexpr int CHAT = 100, PANEL = 101, LEFT = 103;
@@ -474,7 +553,12 @@ void add(Bubble::Who who, const std::string& t)
         s_toast = t;
         s_toastUntil = platform::nowMs() + (who == Bubble::Alexa ? 9000 : 4500);
         s_toastBad = who == Bubble::Info;
+        s_toastAlways = false;
     }
+}
+void recent(std::vector<Bubble>& out, size_t max)
+{
+    for (size_t i = s_log.size() > max ? s_log.size() - max : 0; i < s_log.size(); i++) out.push_back({s_log[i].who, s_log[i].text});
 }
 void heard(const std::string& t)
 {
@@ -490,7 +574,7 @@ void scrollTop(float dy)
     s.end = false;
     s.to -= dy * 3;
 }
-void languageChanged() {}
+void languageChanged() { s_said.clear(); }
 void cardShown() { s_scrolls.erase(PANEL); }
 void setPage(Page p)
 {
@@ -529,11 +613,11 @@ static void field(window::Edit& e, const Rect& r, const std::string& hint, bool 
 {
     const float cy = r.y + r.h / 2;
     push(r);
-    const float at = width(e.text.substr(0, e.caret), Body), off = std::max(0.0f, at - r.w + 6);
+    const float at = wid(e.text.substr(0, e.caret), Body), off = std::max(0.0f, at - r.w + 6);
     if (e.text.empty()) label(fit(hint, r.w, Body), r.x + 1, cy, Body, T.sub);
     else {
         const size_t a = std::min(e.caret, e.anchor), b = std::max(e.caret, e.anchor);
-        if (a != b) rect(r.x - off + width(e.text.substr(0, a), Body), cy - 11, width(e.text.substr(a, b - a), Body), 22, alpha(T.accent, 90));
+        if (a != b) rect(r.x - off + wid(e.text.substr(0, a), Body), cy - 11, wid(e.text.substr(a, b - a), Body), 22, alpha(T.accent, 90));
         label(e.text, r.x - off, cy, Body, T.text);
     }
     if (focus && s_now / 530 % 2 == 0) rect(r.x - off + at, cy - 10, 1.6f, 20, T.accent);
@@ -544,7 +628,7 @@ static void field(window::Edit& e, const Rect& r, const std::string& hint, bool 
         float d = 1e9f;
         for (size_t i = 0; i <= p->text.size(); i++) {
             if (i < p->text.size() && (p->text[i] & 0xC0) == 0x80) continue;
-            const float k = std::fabs(r.x - off + width(p->text.substr(0, i), Body) - mx);
+            const float k = std::fabs(r.x - off + wid(p->text.substr(0, i), Body) - mx);
             if (k < d) {
                 d = k;
                 best = i;
@@ -578,30 +662,107 @@ static void keepPicture(const View& v)
         }
 }
 static std::deque<float> s_levels;
+// ---------------------------------------------------------------- Animation de la voix
+static float s_fx;
+static float s_orbY = 0;                // centre de l'orbe, choisi par l'accueil
+static float s_amp = 0;       // présence (0 à 1) et niveau, lissés
+static long long s_demo = 0;            // aperçu depuis les réglages
+static void palette(const Prefs& p, Color c[5])
+{
+    const Color a = ACCENTS[p.accent % 5];
+    c[0] = a;
+    c[1] = mix(a, rgb(0x6A, 0x5C, 0xFF), 0.75f);
+    c[2] = rgb(0xC0, 0x5C, 0xFF);
+    c[3] = rgb(0xFF, 0x5F, 0xA2);
+    c[4] = rgb(0x4F, 0xE3, 0xFF);
+}
+static Prefs s_prefs;
+static void feel(const View& v)  // suit la voix en douceur
+{
+    static long long last = 0;
+    const float dt = std::min(0.1f, (s_now - last) / 1000.0f);
+    last = s_now;
+    s_prefs = v.prefs;
+    const bool demo = s_now < s_demo, on = v.recording || v.speaking || (v.busy && v.linked && !v.linking) || demo;
+    s_fx += ((on ? 1 : 0) - s_fx) * std::min(1.0f, dt * 5);
+    if (!on && s_fx < 0.01f) s_fx = 0;
+    const float talk = 0.42f + 0.3f * std::sin(s_t * 6.1f) * std::sin(s_t * 2.3f) + 0.16f * std::sin(s_t * 11.7f);
+    const float want = v.recording ? std::min(1.0f, 0.12f + v.level * 2.6f) : v.speaking || demo ? talk : 0.16f;
+    s_amp += (want - s_amp) * std::min(1.0f, dt * (want > s_amp ? 16 : 7));
+    if (s_fx > 0) s_anim = true;
+}
+// Onde lumineuse : un ruban clair, une seconde ligne plus foncée, des fils très fins et quelques particules.
+static void wave(float cx, float cy, float w)
+{
+    static const float K[4][6] = {{7.0f, 2.3f, 0, 12.4f, -1.5f, 1}, {5.6f, -1.9f, 1.4f, 10.2f, 1.3f, 0}, {8.6f, 1.7f, 2.2f, 14.5f, -2.0f, 0}, {6.4f, -1.3f, 3.6f, 11.6f, 1.8f, 2}};
+    const float A = (4 + 42 * s_amp) * s_fx, x0 = cx - w / 2;
+    const Color a = ACCENTS[s_prefs.accent % 5], deep = mix(a, rgb(0x18, 0x22, 0xF0), 0.6f), core = T.light ? a : mix(a, WHITE, 0.58f);
+    const int n = std::max(2, (int)(w * scale()));
+    std::vector<float> y(n), p(n);
+    for (int k = 3; k >= 0; k--) {
+        for (int i = 0; i < n; i++) {
+            const float u = (float)i / n, env = std::sin(u * 3.14159f);
+            y[i] = cy + A * (k > 1 ? 1.25f : 1) * env * std::sqrt(env) * (0.62f * std::sin(u * K[k][0] + s_t * K[k][1] + K[k][2]) + 0.38f * std::sin(u * K[k][3] + s_t * K[k][4] + K[k][5]));
+            p[i] = std::min(1.0f, env * 1.7f) * s_fx;
+        }
+        if (k > 1) ribbon(x0, y, p, 1.1f, 0, alpha(a, 120), 0, !T.light);
+        else if (k == 1) ribbon(x0, y, p, 3.4f, 9, deep, alpha(deep, 130), !T.light);
+        else ribbon(x0, y, p, 6.5f, 17, core, alpha(a, 175), !T.light);
+    }
+    for (int i = 0; i < 26; i++) {  // particules qui montent et s'éteignent
+        const float q = std::sin(i * 12.99f) * 43758.5f, z = q - std::floor(q), life = s_t * (0.07f + 0.10f * z) + i * 0.37f, l = life - std::floor(life);
+        const float px_ = x0 + w * (0.12f + 0.76f * std::fmod(z * 7.3f + i * 0.13f, 1.0f)), py = cy - 6 - l * 58 - 12 * z, k = std::sin(l * 3.14159f) * s_fx * (0.35f + 0.65f * s_amp);
+        pool(px_, py, 5 + 4 * z, alpha(a, (int)(120 * k)));
+        disc(px_, py, 0.7f + 0.8f * z, alpha(core, (int)(235 * k)));
+    }
+}
+static void voiceFx(const View& v, const Rect& box)  // onde ou orbe, juste au-dessus du champ
+{
+    if (s_fx <= 0 || v.prefs.voice == 2) return;
+    Color c[5];
+    palette(v.prefs, c);
+    if (box.w <= 0) return;
+    if (v.prefs.voice == 0) wave(box.x + box.w / 2, s_orbY, std::min(560.0f, box.w * 0.94f));
+    else {
+        const float r = 58 + 10 * s_amp, cx = box.x + box.w / 2, cy = s_orbY;
+        pool(cx, cy, 200, alpha(T.bg, (int)((T.light ? 120 : 170) * s_fx)));
+        orb(cx, cy, r * (0.6f + 0.4f * s_fx), s_t * (v.busy && !v.speaking ? 2.2f : 1.4f), s_amp, c, s_fx);
+    }
+}
+static Rect s_box;  // place du champ, pour l'orbe
 static void composer(const View& v, const Rect& r, bool big)
 {
     const float R = r.h / 2, mic = r.h - (big ? 16 : 8), mx = r.x + r.w - r.h / 2, my = r.y + r.h / 2;
+    if (big) s_box = r;
     const bool stop = v.speaking || v.ringing, live = v.recording || v.speaking || v.busy;
-    if (big && live) {  // halo pendant l'écoute et la réponse
+    if (big && live && v.prefs.voice == 2) {  // halo pendant l'écoute et la réponse
         const float k = v.recording ? std::min(1.0f, v.level * 2.5f) : 0.5f + 0.5f * std::sin(s_t * 4);
         for (int i = 5; i > 0; i--) round(r.x - i * 3, r.y - i * 3, r.w + i * 6, r.h + i * 6, R + i * 3, alpha(v.recording ? RED : T.accent, (int)(8 + 14 * k)));
     }
-    round(r.x, r.y, r.w, r.h, R, v.recording ? RED : over(r) || !s_say.text.empty() ? T.accent : T.card2);
-    round(r.x + 1.3f, r.y + 1.3f, r.w - 2.6f, r.h - 2.6f, R - 1.3f, T.side);
+    const bool fluid = v.prefs.voice != 2 || !big;
+    const Color rim = v.recording && !fluid ? RED : over(r) || !s_say.text.empty() || v.recording ? T.accent : T.card2;
+    if (T.glass) {
+        if (big) glass(r, R);
+        else round(r.x, r.y, r.w, r.h, R, T.card);
+        if (rim == T.accent || rim == RED) stroke(r.x, r.y, r.w, r.h, R, 1.4f, rim);
+    } else {
+        round(r.x, r.y, r.w, r.h, R, rim);
+        round(r.x + 1.3f, r.y + 1.3f, r.w - 2.6f, r.h - 2.6f, R - 1.3f, T.side);
+    }
     const float left = big ? 58 : 18;
     if (big) ring(r.x + 33, my, 11, v.busy || v.speaking ? 0.3f + 0.3f * std::sin(s_t * 5) : 0);
     const Rect in = {r.x + left, r.y + 4, r.w - r.h - left - 8, r.h - 8};
     if (v.recording && s_say.text.empty()) {
         const std::string s = big ? "Je t'écoute…" : "";
         label(s, in.x, my, Body, T.text);
-        const float x0 = in.x + (big ? width(s, Body) + 20 : 0);
+        const float x0 = big && v.prefs.voice != 2 ? in.x + in.w : in.x + (big ? wid(s, Body) + 20 : 0);
         const int n = (int)((in.x + in.w - x0) / 6);
         for (int i = 0; i < n; i++) {
             const int k = (int)s_levels.size() - n + i;
             const float h = std::max(3.0f, std::min(1.0f, (k >= 0 ? s_levels[k] : 0) * 2.5f) * (r.h - 24));
             round(x0 + i * 6, my - h / 2, 3, h, 1.5f, i > n - 4 ? RED : T.sub);
         }
-    } else field(s_say, in, !v.linked ? "Relie ton compte pour parler à Alexa" : v.dialog ? "Ta réponse…" : big && r.w > 480 ? "Écris à Alexa, ou maintiens Espace pour parler" : "Demander à Alexa", big || !s_say.text.empty());
+    } else field(s_say, in, v.recording ? "Je t'écoute…" : big && v.busy && v.linked ? v.status : !v.linked ? "Relie ton compte pour parler à Alexa" : v.dialog ? "Ta réponse…" : big && r.w > 480 ? "Écris à Alexa, ou maintiens Espace pour parler" : "Demander à Alexa", (big && !v.busy) || !s_say.text.empty());
     if (!s_say.text.empty())
         iconButton(mx, my, mic / 2, 0xe5d8, big ? 24 : 20, T.onAccent, [](Action& a) { a.kind = Action::Say; a.text = s_say.text; s_say.set(""); }, T.accent);
     else {
@@ -648,6 +809,18 @@ static void sidebar(const View& v, float body)  // barre d'icônes flottante
     glass(r, 27);
     const Page now = menuOf(s_page);
     const bool rest = now == Sounds || now == Discover || now == Routines || now == Skills || (now == More && s_apps);
+    static float mark = -1;  // pastille de l'icône choisie, qui glisse de l'une à l'autre
+    float aim = -1, yy = r.y + 8;
+    for (auto& b : BAR) {
+        if (b.icon && (b.apps ? rest : b.page == now && !(now == More && s_apps))) aim = yy + step / 2;
+        yy += b.icon ? step : 11;
+    }
+    if (aim < 0) mark = -1;
+    else {
+        mark = mark < 0 || std::fabs(aim - mark) < 0.5f ? aim : mark + (aim - mark) * 0.28f;
+        if (mark != aim) s_anim = true;
+        disc(r.x + r.w / 2, mark, std::min(18.0f, step / 2 - 1), T.soft);
+    }
     float y = r.y + 8;
     for (auto& b : BAR) {
         if (!b.icon) {
@@ -660,7 +833,7 @@ static void sidebar(const View& v, float body)  // barre d'icônes flottante
         const bool on = hit(c, openMenu(b.page, b.apps));
         tip(c, b.name);
         const float cx = r.x + r.w / 2, cy = y + step / 2, d = std::min(18.0f, step / 2 - 1);
-        if (sel || on) disc(cx, cy, d, sel ? T.soft : T.card2);
+        if (on && !sel) disc(cx, cy, d, T.card2);
         icon(b.icon, cx, cy, 22, sel ? T.accent : T.text);
         if (b.page == Timers && !v.alerts.empty()) {
             disc(cx + 13, cy - 9, 7.5f, T.accent);
@@ -684,20 +857,20 @@ static void topBar(const View& v, float right)  // logo à gauche ; appareil, r�
     x -= 32;
     const float stop = 180;
     const std::string who = fit(v.devices.empty() ? v.status : v.devices[v.sel].name, 180, Small);
-    float w = width(who, Small) + 34;
+    float w = wid(who, Small) + 34;
     if (x - w > stop) {
         const bool on = hit({x - w, 21, w, 30}, openMenu(Devices, false));
-        round(x - w, 21, w, 30, 15, on ? T.card2 : alpha(T.side, 200));
+        round(x - w, 21, w, 30, 15, on ? T.card2 : T.glass ? T.card : alpha(T.side, 200));
         disc(x - w + 15, 36, 4, v.recording ? RED : v.linked ? rgb(0x45, 0xD0, 0x8A) : T.sub);
         label(who, x - w + 24, 36, Small, T.text);
         x -= w + 10;
     }
     if (v.forecast) {
         const std::string t = std::to_string(v.forecast->now) + "°";
-        w = width(t, Small) + 44;
+        w = wid(t, Small) + 44;
         if (x - w > stop) {
             const bool on = hit({x - w, 21, w, 30}, openMenu(Weather, false));
-            round(x - w, 21, w, 30, 15, on ? T.card2 : alpha(T.side, 200));
+            round(x - w, 21, w, 30, 15, on ? T.card2 : T.glass ? T.card : alpha(T.side, 200));
             icon(v.forecast->icon, x - w + 18, 36, 18, T.accent);
             label(t, x - w + 32, 36, Small, T.text);
             x -= w + 8;
@@ -706,10 +879,10 @@ static void topBar(const View& v, float right)  // logo à gauche ; appareil, r�
     for (size_t i = 0; i < v.alerts.size() && i < 3; i++) {  // minuteurs en cours, toujours visibles
         const AlertRow& a = v.alerts[i];
         const std::string t = clockText(a.leftMs);
-        w = width(t, Small) + 42;
+        w = wid(t, Small) + 42;
         if (x - w < stop) break;
         hit({x - w, 21, w, 30}, [](Action&) { open(Timers); });
-        round(x - w, 21, w, 30, 15, a.leftMs <= 0 ? RED : alpha(T.side, 220));
+        round(x - w, 21, w, 30, 15, a.leftMs <= 0 ? RED : T.glass ? T.card : alpha(T.side, 220));
         arc(x - w + 17, 36, 8, 2.5f, 1, T.card2);
         arc(x - w + 17, 36, 8, 2.5f, a.totalMs > 0 ? std::min(1.0f, std::max(0.0f, (float)a.leftMs / a.totalMs)) : 0, T.accent);
         label(t, x - w + 31, 36, Small, T.text);
@@ -725,7 +898,7 @@ static void playerBar(const View& v, const Rect& r)
     const Rect art = {r.x + 10, r.y + 10, r.h - 20, r.h - 20};
     if (v.pic[6]) imageIn(v.pic[6], art.x, art.y, art.w, art.h, 13, true);
     else cover(0, art, 13, v.song, I_NOTE);
-    label(fit(v.song, sideW - 84, Body), art.x + art.w + 14, cy - 10, Body, T.text);
+    label0(fit0(v.song, sideW - 84, Body), art.x + art.w + 14, cy - 10, Body, T.text);
     label(fit(v.music == 1 ? "Chargement…" : v.artist, sideW - 84, Small), art.x + art.w + 14, cy + 11, Small, T.sub);
     // Commandes et position
     const float mx = r.x + r.w / 2, half = std::min(290.0f, r.w / 2 - sideW - 16), top = r.y + 26;
@@ -762,7 +935,7 @@ static void playerBar(const View& v, const Rect& r)
         x -= vw + 40;
     }
     const std::string l = "Paroles";
-    const float lw = width(l, Small) + 24;
+    const float lw = wid(l, Small) + 24;
     const Rect b = {x - lw - 6, cy - 15, lw, 30};
     const bool on = hit(b, act(Action::Lyrics));
     round(b.x, b.y, b.w, b.h, 15, v.lyricsOn ? T.accent : on ? mix(T.card2, T.text, 0.1f) : T.card2);
@@ -794,14 +967,14 @@ static void cardPanel(const View& v, const Rect& r)
     const float x = r.x + 22, w = r.w - 44;
     float y = scrollBegin(PANEL, r) + 18;
     if (c.kind == Card::Weather) {
-        y += para(c.title, x, y, w, Title, T.text, 27, 2);
+        y += para0(c.title, x, y, w, Title, T.text, 27, 2);
         label(fit(c.sub, w, Small), x, y + 10, Small, T.sub);
         y += 32;
         if (v.pic[0]) imageIn(v.pic[0], x, y, 84, 70, 0, false);
         else icon(c.icon ? c.icon : weatherIcon(c.body), x + 40, y + 36, 64, T.accent);
         label(c.now, x + 98, y + 32, Clock, T.text);
         y += 84;
-        y += para(c.body, x, y, w, Body, T.text, 21, 6) + 6;
+        y += para0(c.body, x, y, w, Body, T.text, 21, 6) + 6;
         if (!c.high.empty()) {
             label("Max " + c.high + "   Min " + c.low, x, y + 9, Body, T.sub);
             y += 30;
@@ -821,21 +994,21 @@ static void cardPanel(const View& v, const Rect& r)
             imageIn(v.pic[0], x, y, w, h, 12, true);
             y += h + 16;
         }
-        y += para(c.title, x, y, w, Title, T.text, 27) + 7;
+        y += para0(c.title, x, y, w, Title, T.text, 27) + 7;
         if (!c.sub.empty()) {
             label(fit(c.sub, w, Small), x, y + 9, Small, T.accent);
             y += 28;
         }
         for (auto& k : c.rows) {
             const bool two = !k.second.empty();
-            const float dx = two ? std::min(w * 0.35f, width(k.first, Body) + 16) : 0;
+            const float dx = two ? std::min(w * 0.35f, wid(k.first, Body) + 16) : 0;
             const float h = std::max(1, (int)wrap(two ? k.second : k.first, w - dx, Body).size()) * 21;
             rect(x, y, w, 1, T.line);
             if (two) label(fit(k.first, dx - 6, Body), x, y + 20, Body, T.accent);
             para(two ? k.second : k.first, x + dx, y + 9, w - dx, Body, T.text, 21);
             y += h + 18;
         }
-        y += para(c.body, x, y, w, Body, mix(T.text, T.sub, 0.25f), 22) + 10;
+        y += para0(c.body, x, y, w, Body, mix(T.text, T.sub, 0.25f), 22) + 10;
     }
     scrollEnd(PANEL, r, y + 14);
 }
@@ -863,7 +1036,7 @@ static void lyricsPanel(const View& v, const Rect& r)
         if (seen(y, h)) {
             const Rect line = {x - 8, y - 3, w + 16, h + 6};
             const bool on = synced && v.canSeek && hit(line, act(Action::Seek, (int)l[i].ms));
-            para(t, x, y, w, i == now ? Title : Body, i == now ? T.accent : on ? T.text : !synced ? T.text : i < now ? mix(T.sub, T.bg, 0.4f) : T.sub, i == now ? 27 : 23);
+            para(t, x, y, w, i == now ? Title : Body, i == now ? T.accent : on ? T.text : !synced ? T.text : i < now ? alpha(T.sub, 140) : T.sub, i == now ? 27 : 23);
         }
         y += h + 10;
     }
@@ -895,22 +1068,22 @@ static void dayPanel(const View& v, const Rect& r)
     icon(I_WAVES, x + 28, y + 29, 24, v.prefs.wake ? T.accent : T.sub);
     label("Dis « Alexa »", x + 54, y + 20, Body, T.text);
     label(v.prefs.wake ? "Le PC écoute" : "Mot magique désactivé", x + 54, y + 39, Small, T.sub);
-    toggle(x + w - 58, y + 29, v.prefs.wake, on);
+    toggle(x + w - 58, y + 29, v.prefs.wake, on, "wake");
     y += 70;
     for (size_t i = 0; i < v.alerts.size(); i++, y += 80) timerRow(v.alerts[i], i, {x, y, w, 70});
     if (!v.nextEvent.empty()) {
-        const float h = 40 + para(v.nextEvent, 0, 0, w - 70, Body, 0, 20, 3, false);
+        const float h = 40 + para0(v.nextEvent, 0, 0, w - 70, Body, 0, 20, 3, false);
         cardButton({x, y, w, h}, go(Calendar));
         icon(I_CAL, x + 28, y + h / 2, 24, T.accent);
         label("Prochain rendez-vous", x + 54, y + 18, Small, T.sub);
-        para(v.nextEvent, x + 54, y + 28, w - 70, Body, T.text, 20, 3);
+        para0(v.nextEvent, x + 54, y + 28, w - 70, Body, T.text, 20, 3);
         y += h + 12;
     }
     for (size_t i = 0; i < v.notes.size() && i < 3; i++) {
-        const float h = 24 + para(v.notes[i], 0, 0, w - 32, Body, 0, 20, 3, false);
+        const float h = 24 + para0(v.notes[i], 0, 0, w - 32, Body, 0, 20, 3, false);
         const bool hot = hit({x, y, w, h}, go(Notes));
         round(x, y, w, h, 12, hot ? mix(PAPER, WHITE, 0.3f) : PAPER);
-        para(v.notes[i], x + 16, y + 11, w - 32, Body, INK, 20, 3);
+        para0(v.notes[i], x + 16, y + 11, w - 32, Body, INK, 20, 3);
         y += h + 10;
     }
     scrollEnd(PANEL, r, y + 10);
@@ -931,15 +1104,18 @@ static void homePage(const View& v, const Rect& r)
     const float w = std::min(talked ? 760.0f : 640.0f, r.w - 40), x = std::floor(r.x + (r.w - w) / 2);
     if (!talked) {  // question au centre, champ, puis raccourcis
         const int h = atoi(v.clock.c_str());
-        const std::string hello = std::string(h >= 5 && h < 18 ? "Bonjour" : "Bonsoir") + (v.profile.empty() ? "" : " " + v.profile), ask = !v.linked && !v.busy ? "relie ton compte pour commencer" : "que puis-je faire pour toi ?";
+        const std::string hello = L(h >= 5 && h < 18 ? "Bonjour" : "Bonsoir") + (v.profile.empty() ? "" : " " + v.profile), ask = L(!v.linked && !v.busy ? "relie ton compte pour commencer" : "que puis-je faire pour toi ?");
         const float cx = r.x + r.w / 2;
         float y = std::max(r.y + 20, std::floor(r.y + r.h * 0.40f) - 80);
-        if (width(hello + ", " + ask, Big) < r.w - 40) label(hello + ", " + ask, cx, y + 20, Big, T.text, Center), y += 64;
+        const Color title = v.prefs.voice == 2 ? T.text : alpha(T.text, (int)(255 * std::max(0.0f, 1 - s_fx * 1.6f)));  // la question s'efface devant l'animation
+        const float at = y;
+        if (wid(hello + ", " + ask, Big) < r.w - 40) label0(hello + ", " + ask, cx, y + 20, Big, title, Center), y += 64;
         else {
-            label(fit(hello + ",", r.w - 30, Big), cx, y, Big, T.text, Center);
-            for (auto& l : wrap(ask, r.w - 30, Big)) label(l, cx, y += 40, Big, T.text, Center);
+            label0(fit0(hello + ",", r.w - 30, Big), cx, y, Big, title, Center);
+            for (auto& l : wrap(ask, r.w - 30, Big)) label0(l, cx, y += 40, Big, title, Center);
             y += 44;
         }
+        s_orbY = v.prefs.voice == 1 ? std::max(r.y + 60, at - 30) : (at + y) / 2 - 12;
         composer(v, {x, y, w, 60}, true);
         y += 82;
         if (!v.linked && !v.busy) {
@@ -991,6 +1167,8 @@ static void homePage(const View& v, const Rect& r)
             cx += c.w + 8;
         }
         bottom = cy - 24;
+        s_orbY = cy - (v.prefs.voice == 1 ? 104 : 80);
+        if (v.prefs.voice != 2) bottom -= std::floor((v.prefs.voice == 1 ? 172 : 128) * s_fx);  // la conversation laisse la place à l'animation
     }
     const Rect in = {r.x, r.y, r.w, bottom - r.y};
     float total = 0;  // une conversation courte se pose juste au-dessus du champ
@@ -1003,7 +1181,7 @@ static void homePage(const View& v, const Rect& r)
         if (in01 < 1) s_anim = true;
         if (m.who == Bubble::Info) {
             float ly = y + 4;
-            for (auto& l : wrap(m.text, w - 80, Small)) {
+            for (auto& l : wrap(m.text, w - 80, Small)) {  // message de l'application : traduit
                 if (seen(ly, 18)) text(l, x + w / 2, ly, Small, T.sub, Center);
                 ly += 18;
             }
@@ -1011,13 +1189,21 @@ static void homePage(const View& v, const Rect& r)
             continue;
         }
         const bool me = m.who == Bubble::Me;
+        Raw raw;
         const Lines& l = wrap(m.text, me ? w * 0.72f - 36 : w - 50, Body);
         float lw = 0;
-        for (auto& s : l) lw = std::max(lw, width(s, Body));
+        for (auto& s : l) lw = std::max(lw, wid(s, Body));
         const float h = l.size() * 23 + (me ? 20 : 8), bw = lw + 36, bx = me ? x + w - bw : x + 44;
         if (seen(y, h + 20)) {
-            if (me) round(bx, y + up, bw, h, 20, alpha(T.card2, 235));
+            if (me) round(bx, y + up, bw, h, 20, T.glass ? T.soft : T.solid);
             else ring(x + 15, y + 15 + up, 12, 0);
+            const std::string said = m.text;
+            rightHit({bx - 10, y, bw + 20, h}, [=](Action&) {
+                window::copy(said);
+                s_toast = "Message copié.";
+                s_toastUntil = platform::nowMs() + 1800;
+                s_toastBad = s_toastAlways = true;
+            });
             for (size_t i = 0; i < l.size(); i++) text(l[i], me ? bx + 18 : bx, y + (me ? 10 : 4) + i * 23 + up, Body, T.text);
         }
         y += h + 18;
@@ -1027,10 +1213,10 @@ static void homePage(const View& v, const Rect& r)
                 const Rect c = {x + 44, y - 4, iw, ih};
                 const int id = thumb(m.image);
                 if (id) imageIn(id, c.x, c.y, c.w, c.h, 18, true);
-                else round(c.x, c.y, c.w, c.h, 18, alpha(T.card, 200));
-                const float tw = std::min(iw - 20, width(m.title, Small) + 22);
+                else round(c.x, c.y, c.w, c.h, 18, T.card);
+                const float tw = std::min(iw - 20, wid(m.title, Small) + 22);
                 round(c.x + 10, c.y + ih - 36, tw, 26, 13, rgb(0, 0, 0, 150));
-                label(fit(m.title, tw - 20, Small), c.x + 21, c.y + ih - 23, Small, WHITE);
+                label0(fit0(m.title, tw - 20, Small), c.x + 21, c.y + ih - 23, Small, WHITE);
             }
             y += ih + 14;
         }
@@ -1070,8 +1256,8 @@ static void searchPage(const View& v, const Rect& r)  // annuaire des radios
             icon(I_RADIO, x + 30, y + 30, 22, WHITE);
         }
         if (on) disc(x + 30, y + 30, 15, T.accent), icon(I_PLAY, x + 30, y + 30, 20, T.onAccent);
-        label(fit(h.name, w - 130, Body), x + 66, y + 21, Body, T.text);
-        label(fit(h.sub, w - 130, Small), x + 66, y + 42, Small, T.sub);
+        label0(fit0(h.name, w - 130, Body), x + 66, y + 21, Body, T.text);
+        label0(fit0(h.sub, w - 130, Small), x + 66, y + 42, Small, T.sub);
         bool have = false;
         for (auto& n : v.radios) have = have || n == h.name;
         iconButton(x + w - 30, y + 30, 17, have ? I_CHECK : I_ADD, 22, have ? T.accent : T.text, act(Action::RadioAdd, i));
@@ -1088,8 +1274,8 @@ static void musicPage(const View& v, Rect r)
         cover(v.pic[6], {c.x + 12, c.y + 12, 144, 144}, 14, v.song, I_NOTE);
         const float tx = c.x + 176, tw = c.w - 192;
         label(v.music == 1 ? "Chargement…" : v.music == 3 ? "En pause" : "En lecture", tx, c.y + 34, Small, T.accent);
-        const float h = para(v.song, tx, c.y + 48, tw, Title, T.text, 27, 2);
-        para(v.artist, tx, c.y + 56 + h, tw, Body, T.sub, 21, 2);
+        const float h = para0(v.song, tx, c.y + 48, tw, Title, T.text, 27, 2);
+        para0(v.artist, tx, c.y + 56 + h, tw, Body, T.sub, 21, 2);
         r.y += 184;
         r.h -= 184;
     }
@@ -1106,7 +1292,7 @@ static void musicPage(const View& v, Rect r)
             if (now || on) round(x, y, w, 46, 10, now ? T.soft : T.card);
             if (on || now) icon(now && v.music != 3 ? I_PAUSE : I_PLAY, x + 26, y + 23, 20, T.accent);
             else label(std::to_string(i + 1), x + 26, y + 23, Small, T.sub, Center);
-            label(fit(l[i], w - 80, Body), x + 56, y + 23, Body, now ? T.accent : T.text);
+            label0(fit0(l[i], w - 80, Body), x + 56, y + 23, Body, now ? T.accent : T.text);
         }
         return scrollEnd(Music, in, y + 20);
     }
@@ -1120,7 +1306,7 @@ static void musicPage(const View& v, Rect r)
         tint(c, 14, l[i], i);
         if (on) iconButton(c.x + cw - 26, c.y + 26, 15, I_TRASH, 20, WHITE, act(Action::RadioDrop, i), rgb(0, 0, 0, 110));
         else icon(I_RADIO, c.x + cw - 26, c.y + 26, 24, rgb(255, 255, 255, 120));
-        para(l[i], c.x + 16, c.y + ch - 12 - 27 * std::min<size_t>(2, wrap(l[i], cw - 32, Title).size()), cw - 32, Title, WHITE, 27, 2);
+        para0(l[i], c.x + 16, c.y + ch - 12 - 27 * std::min<size_t>(2, wrap(l[i], cw - 32, Title).size()), cw - 32, Title, WHITE, 27, 2);
         if (now || on) {
             disc(c.x + 30, c.y + 30, 18, now ? T.accent : rgb(255, 255, 255, 235));
             icon(now && v.music != 3 ? I_PAUSE : I_PLAY, c.x + 30, c.y + 30, 24, now ? T.onAccent : rgb(0x10, 0x18, 0x24));
@@ -1145,12 +1331,13 @@ static void housePage(const View& v, const Rect& r)
         const size_t deg = k.sub.find("°");
         const bool useful = sw || k.more || scene || k.look == ListRow::Arrow;
         const bool on = useful && hit(c, act(!sw && k.more ? Action::RowOpen : Action::Row, i));
-        const Color back = heat ? (T.light ? rgb(0xFF, 0xE4, 0xD2) : WARM) : lit ? T.soft : T.card, ink = heat ? (T.light ? rgb(0x8A, 0x45, 0x1C) : WARM_TEXT) : k.faded ? T.sub : T.text;
+        Color back = heat ? (T.light ? rgb(0xFF, 0xE4, 0xD2) : WARM) : lit ? T.soft : T.card, ink = heat ? (T.light ? rgb(0x8A, 0x45, 0x1C) : WARM_TEXT) : k.faded ? T.sub : T.text;
+        if (T.glass && heat) back = alpha(back, 170);
         round(c.x, c.y, c.w, c.h, 16, on ? mix(back, T.light ? T.accent : WHITE, 0.08f) : back);
-        label(fit(k.title, cw - 26, Body), c.x + 13, c.y + 21, Body, ink);
+        label0(fit0(k.title, cw - 26, Body), c.x + 13, c.y + 21, Body, ink);
         std::string state = k.sub;
         if (scene) state = "Scène";
-        if (k.value >= 0 && lit) state = "Allumé · " + std::to_string(k.value) + " %";
+        if (k.value >= 0 && lit) state = L("Allumé") + " · " + std::to_string(k.value) + " %";
         if (heat && deg != std::string::npos) {  // température en grand
             size_t b = deg;
             while (b > 0 && (isdigit((unsigned char)k.sub[b - 1]) || strchr(".,- ", k.sub[b - 1]))) b--;
@@ -1178,9 +1365,9 @@ static Rect modal(float w, float h)  // tout ce qui est dessous n'est plus cliqu
     rect(0, 0, W, H, rgb(0, 0, 0, 150));
     w = std::min(w, W - 40);
     h = std::min(h, H - 40);
-    const Rect r = {std::floor((W - w) / 2), std::floor((H - h) / 2), w, h};
+    const Rect r = {std::floor((W - w) / 2), std::floor((H - h) / 2 + 26 * s_move), w, h};
     shadow(r, 20);
-    panel(r, 20, T.card);
+    sheet(r, 20);
     return r;
 }
 static void homeModal(const View& v)
@@ -1193,7 +1380,7 @@ static void homeModal(const View& v)
     const float x = r.x + PAD, w = r.w - 2 * PAD;
     disc(x + 22, r.y + 48, 22, h.on ? T.accent : T.card2);
     icon(h.thermo ? 0xf076 : I_BULB, x + 22, r.y + 48, 24, h.on ? T.onAccent : T.text);
-    label(fit(h.name, w - 110, Title), x + 58, r.y + 38, Title, T.text);
+    label0(fit0(h.name, w - 110, Title), x + 58, r.y + 38, Title, T.text);
     label(fit(h.info.empty() ? h.power ? h.on ? "Allumé" : "Éteint" : "" : h.info, w - 110, Small), x + 58, r.y + 62, Small, T.sub);
     iconButton(r.x + r.w - 38, r.y + 42, 17, I_CLOSE, 20, T.text, go(House), T.card2);
     float y = r.y + 96;
@@ -1201,7 +1388,7 @@ static void homeModal(const View& v)
         const bool on = hit({x, y, w, 46}, act(Action::HomePower));
         round(x, y, w, 46, 12, T.card2);
         label(h.on ? "Allumé" : "Éteint", x + 18, y + 23, Body, T.text);
-        toggle(x + w - 60, y + 23, h.on, on);
+        toggle(x + w - 60, y + 23, h.on, on, "home" + h.name);
         y += 62;
     }
     if (h.thermo) {
@@ -1332,7 +1519,7 @@ static void listsPage(const View& v, const Rect& r)
             const bool on = hit(c, act(s_page == Items ? Action::SideRow : Action::Row, i));
             round(c.x, c.y, c.w, c.h, 16, sel ? T.soft : on ? T.card2 : T.card);
             icon(I_LIST, c.x + 26, c.y + 29, 20, sel ? T.accent : T.sub);
-            label(fit(k.title, c.w - 62, Body), c.x + 48, c.y + 20, Body, T.text);
+            label0(fit0(k.title, c.w - 62, Body), c.x + 48, c.y + 20, Body, T.text);
             label(k.sub, c.x + 48, c.y + 40, Small, T.sub);
         }
         scrollEnd(LEFT, l, y);
@@ -1354,9 +1541,9 @@ static void listsPage(const View& v, const Rect& r)
         m.h -= y + 46 - m.y;
         m.y = y + 46;
     }
-    round(m.x, m.y, m.w, m.h, 18, mix(T.side, T.card, 0.45f));
+    round(m.x, m.y, m.w, m.h, 18, T.glass ? alpha(T.card, 12) : mix(T.side, T.card, 0.45f));
     if (s_page != Items) return nothing(m, I_LIST, "", left.loading ? "Chargement…" : "Choisis une liste.");
-    label(fit(v.list.title, m.w - 170, Title), m.x + 24, m.y + 34, Title, T.text);
+    label0(fit0(v.list.title, m.w - 170, Title), m.x + 24, m.y + 34, Title, T.text);
     button({m.x + m.w - 134, m.y + 16, 114, 36}, "Ajouter", I_ADD, Primary, act(Action::ListButton));
     const Rect in = {m.x + 2, m.y + 66, m.w - 4, m.h - 72};
     if (v.list.rows.empty()) return nothing(in, I_LIST, "", v.list.loading ? "Chargement…" : v.list.empty);
@@ -1368,12 +1555,12 @@ static void listsPage(const View& v, const Rect& r)
                 const bool on = hit({in.x + 10, y, in.w - 24, 44}, act(Action::Row, i));
                 if (on) round(in.x + 10, y, in.w - 24, 44, 10, T.card2);
                 const float cx = in.x + 36, cy = y + 22;
-                disc(cx, cy, 11, k.on ? T.accent : T.sub);
+                if (k.on) disc(cx, cy, 11, T.accent);
                 if (k.on) icon(I_CHECK, cx, cy, 16, T.onAccent);
-                else disc(cx, cy, 9.2f, on ? T.card2 : mix(T.side, T.card, 0.45f));
-                const std::string t = fit(k.title, in.w - 130, Body);
-                label(t, in.x + 60, cy, Body, k.on ? T.sub : T.text);
-                if (k.on) rect(in.x + 60, cy + 1, width(t, Body), 1.2f, T.sub);
+                else arc(cx, cy, 11, 1.8f, 1, T.sub);
+                const std::string t = fit0(k.title, in.w - 130, Body);
+                label0(t, in.x + 60, cy, Body, k.on ? T.sub : T.text);
+                if (k.on) rect(in.x + 60, cy + 1, wid(t, Body), 1.2f, T.sub);
                 iconButton(in.x + in.w - 40, cy, 15, I_TRASH, 20, on ? RED : T.card2, act(Action::RowLong, i));
             }
             y += 46;
@@ -1399,8 +1586,8 @@ static void picturePage(const View& v, const Rect& r, int fallback)
         cover(thumb(l[0].image), {c.x + 10, c.y + 10, iw, c.h - 20}, 12, l[0].title, fallback);
         const float tx = c.x + iw + 34, tw = w - iw - 58;
         label("À la une", tx, c.y + 30, Small, T.accent);
-        const float h = para(l[0].title, tx, c.y + 46, tw, Title, T.text, 28, 4);
-        para(l[0].sub, tx, c.y + 58 + h, tw, Body, T.sub, 21, std::max(1, (int)((c.h - 74 - h) / 21)));
+        const float h = para0(l[0].title, tx, c.y + 46, tw, Title, T.text, 28, 4);
+        para0(l[0].sub, tx, c.y + 58 + h, tw, Body, T.sub, 21, std::max(1, (int)((c.h - 74 - h) / 21)));
         y += c.h + 18;
         first = 1;
     }
@@ -1414,8 +1601,8 @@ static void picturePage(const View& v, const Rect& r, int fallback)
         const bool web = l[i].title.find("Marmiton") != std::string::npos, fav = l[i].icon == I_STAR;
         cover(web ? 0 : thumb(l[i].image), {c.x + 8, c.y + 8, cw - 16, ih - 8}, 11, l[i].title, web ? I_LINK : l[i].icon ? l[i].icon : fallback, i);
         const int most = s_page == News ? 3 : l[i].sub.empty() ? 2 : 1;
-        const float h = para(l[i].title, c.x + 14, c.y + ih + 12, cw - 28, Body, T.text, 21, most);
-        if (s_page != News && !l[i].sub.empty()) label(fit(l[i].sub, cw - 28, Small), c.x + 14, c.y + ih + 22 + h, Small, fav ? T.accent : T.sub);
+        const float h = para0(l[i].title, c.x + 14, c.y + ih + 12, cw - 28, Body, T.text, 21, most);
+        if (s_page != News && !l[i].sub.empty()) label0(fit0(l[i].sub, cw - 28, Small), c.x + 14, c.y + ih + 22 + h, Small, fav ? T.accent : T.sub);
     }
     const int left = l.size() - first;
     scrollEnd(s_page, r, y + (left + n - 1) / n * (ch + 18) + 10);
@@ -1455,16 +1642,16 @@ static void recipePage(const View& v, const Rect& r)
     for (size_t i = 0; i < d.steps.size(); i++) {
         const bool on = v.step == (int)i + 1;
         const int sec = recipe::timerIn(d.steps[i]);
-        const float th = para(d.steps[i], 0, 0, sw - 84, Body, 0, 23, 1000, false), h = std::max(54.0f, th + 32) + (sec ? 44 : 0);
+        const float th = para0(d.steps[i], 0, 0, sw - 84, Body, 0, 23, 1000, false), h = std::max(54.0f, th + 32) + (sec ? 44 : 0);
         const Rect c = {sx, y, sw, h};
         if (seen(y, h)) {
             const bool hot = hit(c, act(Action::StepGo, on ? 0 : i + 1));
             panel(c, 14, on ? T.soft : lift(T.card, hot));
             disc(sx + 30, y + 28, 14, on ? T.accent : T.card2);
             label(std::to_string(i + 1), sx + 30, y + 28, Body, on ? T.onAccent : T.text, Center);
-            para(d.steps[i], sx + 60, y + 17, sw - 84, Body, T.text, 23);
+            para0(d.steps[i], sx + 60, y + 17, sw - 84, Body, T.text, 23);
             if (sec) {
-                const std::string t = "Minuteur " + (sec >= 3600 && sec % 3600 == 0 ? std::to_string(sec / 3600) + " h" : sec >= 60 ? std::to_string(sec / 60) + " min" : std::to_string(sec) + " s");
+                const std::string t = L("Minuteur") + " " + (sec >= 3600 && sec % 3600 == 0 ? std::to_string(sec / 3600) + " h" : sec >= 60 ? std::to_string(sec / 60) + " min" : std::to_string(sec) + " s");
                 button({sx + 60, y + h - 48, buttonW(t, 1), 34}, t, I_TIMER, Normal, act(Action::StepTimer, i + 1));
             }
         }
@@ -1498,7 +1685,7 @@ static void calendarPage(const View& v, const Rect& r)
         cardButton(c, act(Action::Row, i));
         round(x + 12, y + 12, 4, 36, 2, T.accent);
         label(hour.empty() ? "Journée" : hour, x + 30, y + 30, Body, T.accent);
-        label(fit(k.title, w - 130, Body), x + 110, y + (place.empty() ? 30 : 21), Body, T.text);
+        label0(fit0(k.title, w - 130, Body), x + 110, y + (place.empty() ? 30 : 21), Body, T.text);
         if (!place.empty()) label(fit(place, w - 130, Small), x + 110, y + 42, Small, T.sub);
         y += 70;
     }
@@ -1521,7 +1708,7 @@ static void notesPage(const View& v, const Rect& r)
         const Color p = PAPERS[(i - 1) % 4];
         const bool on = hit(c, act(Action::Row, i - 1));
         round(c.x, c.y, c.w, c.h, 14, on ? mix(p, WHITE, 0.35f) : p);
-        para(v.list.rows[i - 1].title, c.x + 18, c.y + 18, cw - 36, Body, INK, 21, 5);
+        para0(v.list.rows[i - 1].title, c.x + 18, c.y + 18, cw - 36, Body, INK, 21, 5);
         if (on) iconButton(c.x + cw - 24, c.y + h - 24, 15, I_TRASH, 20, INK, act(Action::RowLong, i - 1), mix(p, BLACK, 0.12f));
     }
     scrollEnd(Notes, r, y + (int)((v.list.rows.size() + n) / n) * (h + 16) + 10);
@@ -1585,7 +1772,9 @@ static void gridPage(const View& v, const Rect& r)  // Routines, Skills, Découv
         round(c.x + 14, c.y + 16, 44, 44, 12, T.soft);
         icon(k.icon, c.x + 36, c.y + 38, 24, T.accent);
         const float tw = cw - 72 - (on ? 40 : 16);
-        label(fit(k.title, tw, Body), c.x + 72, c.y + (k.sub.empty() ? 38 : 28), Body, T.text);
+        const bool own = s_page == Routines || (s_page == Skills);
+        if (own) label0(fit0(k.title, tw, Body), c.x + 72, c.y + (k.sub.empty() ? 38 : 28), Body, T.text);
+        else label(fit(k.title, tw, Body), c.x + 72, c.y + (k.sub.empty() ? 38 : 28), Body, T.text);
         const std::string sub = ideas ? std::string("À découvrir") : k.sub == "Toucher pour lancer" ? std::string("Cliquer pour lancer") : k.sub;
         if (!sub.empty()) label(fit(sub, tw, Small), c.x + 72, c.y + 50, Small, T.sub);
         if (on) icon(s_page == Skills || s_page == SkillPage ? I_RIGHT : I_PLAY, c.x + cw - 28, c.y + 38, 20, T.accent);
@@ -1608,6 +1797,63 @@ static void devicesPage(const View& v, const Rect& r)
         if (sel) icon(I_CHECK, x + w - 32, y + 32, 24, T.accent);
     }
     scrollEnd(Devices, r, y + 10);
+}
+static bool s_phone = false;  // fenêtre du QR code de la télécommande
+static void phoneModal()
+{
+    const std::string link = remote::link(), bad = remote::error(), wall = remote::firewall();
+    const Rect r = modal(740, 474);
+    hit({0, 0, W, H}, [](Action&) { s_phone = false; });
+    hit(r, [](Action&) {});
+    s_cursor = window::Arrow;
+    iconButton(r.x + r.w - 34, r.y + 34, 17, I_CLOSE, 20, T.text, [](Action&) { s_phone = false; }, T.card2);
+    label("Relier un téléphone", r.x + 30, r.y + 36, Title, T.text);
+    static std::string made;
+    static uint8_t qr[qrcodegen_BUFFER_LEN_FOR_VERSION(10)];
+    if (link != made && !link.empty()) {
+        uint8_t tmp[sizeof(qr)];
+        if (qrcodegen_encodeText(link.c_str(), tmp, qr, qrcodegen_Ecc_MEDIUM, 1, 10, qrcodegen_Mask_AUTO, true)) made = link;
+    }
+    const float side = 256, qx = r.x + 30, qy = r.y + 72;
+    round(qx, qy, side, side, 18, WHITE);
+    if (!link.empty() && made == link && bad.empty()) {
+        const int n = qrcodegen_getSize(qr);
+        const float m = (side - 36) / n;
+        for (int j = 0; j < n; j++)
+            for (int i = 0; i < n; i++)
+                if (qrcodegen_getModule(qr, i, j)) rect(qx + 18 + i * m, qy + 18 + j * m, m + 0.3f, m + 0.3f, BLACK);
+    } else icon(0xe88e, qx + side / 2, qy + side / 2, 60, RED);
+    const bool there = remote::watching();
+    label(fit(!bad.empty() ? bad : link.empty() ? "Pas de réseau." : there ? "Téléphone connecté" : "En attente d'un téléphone...", side, Body), qx + side / 2, qy + side + 24, Body, there ? T.accent : T.sub, Center);
+    if (remote::addresses() > 1) {
+        const std::string t = "Essayer une autre adresse";
+        const float bw = std::min(side, buttonW(t, 0));
+        button({qx + (side - bw) / 2, qy + side + 40, bw, 32}, t, 0, Ghost, [](Action&) { remote::otherAddress(); });
+    }
+    const float x = qx + side + 30, w = r.x + r.w - 30 - x;
+    float y = qy + 8;
+    auto say = [&](const char* t, Color c) {
+        for (auto& l : wrap(t, w, Body)) {
+            text(l, x, y, Body, c);
+            y += 21;
+        }
+        y += 8;
+    };
+    say("1. Mets le téléphone sur le même Wi-Fi que le PC (pas le réseau invité).", T.text);
+    say("2. Scanne le code avec l'appareil photo et ouvre la page.", T.text);
+    say("Sans QR code : dans l'application ou le navigateur du téléphone, tape", T.sub);
+    panel({x, y, w, 66}, 14, T.card);
+    label("Adresse", x + 16, y + 20, Small, T.sub);
+    label0(remote::address(), x + 16, y + 44, Body, T.text);
+    label("Code", x + w * 0.62f, y + 20, Small, T.sub);
+    label0(remote::pairCode(), x + w * 0.62f, y + 44, Body, T.accent);
+    y += 84;
+    say(wall.empty() ? "Le téléphone ne trouve pas le PC ? Windows le bloque sûrement :" : wall.c_str(), wall.empty() ? T.sub : T.accent);
+    button({x, y, buttonW("Débloquer le pare-feu", 0), 36}, "Débloquer le pare-feu", 0, Normal, [](Action&) { remote::openFirewall(); });
+    const float by = r.y + r.h - 58;
+    const float b1 = buttonW("Nouvelle clé", 0), b2 = buttonW("Terminé", 0) + 20;
+    button({r.x + r.w - 30 - b2, by, b2, 40}, "Terminé", 0, Primary, [](Action&) { s_phone = false; });
+    button({r.x + r.w - 40 - b2 - b1, by, b1, 40}, "Nouvelle clé", 0, Normal, [](Action&) { remote::newKey(); });
 }
 static void settingsPage(const View& v, const Rect& r)
 {
@@ -1636,7 +1882,7 @@ static void settingsPage(const View& v, const Rect& r)
     const float rx = x + w - 20;
     auto flip = [&](const char* name, const char* help, bool on, Action::Kind k, int arg = 0) {
         const bool hot = over({x, y, w, h});
-        toggle(rx - 44, row(name, help, act(k, arg)), on, hot);
+        toggle(rx - 44, row(name, help, act(k, arg)), on, hot, name);
     };
     auto value = [&](const std::string& name, const std::string& help, const std::string& val, Fn fn) {
         const float cy = row(name, help, std::move(fn));
@@ -1652,30 +1898,54 @@ static void settingsPage(const View& v, const Rect& r)
     {
         const std::vector<std::string> names = {"Jamais", "Si plusieurs", "Toujours"};
         float sw = 8;
-        for (auto& n : names) sw += width(n, Body) + 28;
+        for (auto& n : names) sw += wid(n, Body) + 28;
         const float cy = row(w < 480 ? "Au départ" : "Choix du compte au démarrage", "", nullptr, sw);
         segments(rx - sw, cy - 19, names, p.pick, [](int i) { return act(Action::PickAccount, i + 1); });
     }
     value("Appareil qui répond", "", v.devices.empty() ? "Aucun" : v.devices[v.sel].name, go(Devices));
+    group("TÉLÉPHONE", remote::on() ? 2 : 1);
+    {
+        const bool on = remote::on(), hot = over({x, y, w, h});
+        toggle(rx - 44, row("Télécommande", "Pilote ALXamz depuis ton téléphone, sur le même Wi-Fi", [=](Action&) { remote::enable(!on); s_phone = !on; }), on, hot, "tel");
+        if (on) value("Relier un téléphone", remote::watching() ? "Téléphone connecté" : "", "QR code", [](Action&) { s_phone = true; });
+    }
     group("VOIX", 4 + (v.extra.empty() ? 0 : 1));
     flip("Mot magique « Alexa »", "Le PC écoute, sans rien envoyer tant que tu n'as pas dit « Alexa »", p.wake, Action::ToggleWake);
     {
         float sw = 8;
-        for (auto n : {"Faible", "Normale", "Forte"}) sw += width(n, Body) + 28;
+        for (auto n : {"Faible", "Normale", "Forte"}) sw += wid(n, Body) + 28;
         const float cy = row("Sensibilité", "", nullptr, sw);
         segments(rx - sw, cy - 19, {"Faible", "Normale", "Forte"}, p.sens, [](int i) { return act(Action::Sens, i + 1); });
     }
     flip("Continuer la conversation", "Rouvre le micro quand Alexa pose une question", p.follow, Action::Follow);
     if (!v.extra.empty()) value(v.extra[0].first, "", v.extra[0].second, act(Action::Extra, 0));
-    {
-        const float cy = row("Volume", "", nullptr);
-        const float q = slider(4, {rx - 60 - std::min(210.0f, w * 0.4f), cy - 14, std::min(210.0f, w * 0.4f), 28}, p.volume / 100.0f, [](float k, Action& a) { a.kind = Action::Volume; a.arg = (int)(k * 100 + 0.5f); });
+    auto choice = [&](const char* name, const char* help, const std::vector<std::string>& names, int sel, Action::Kind k, bool demo) {
+        float sw = 8;
+        for (auto& n : names) sw += wid(n, Body) + 28;
+        const float cy = row(name, w < 480 ? "" : help, nullptr, sw);
+        segments(rx - sw, cy - 19, names, sel, [=](int i) { return [=](Action& a) { a.kind = k; a.arg = i + 1; if (demo) s_demo = s_now + 4000; }; });
+    };
+    flip("Voix d'Alexa", "Si tu la coupes, elle répond seulement par écrit", p.speech, Action::Speech);
+    group("SON", 5);
+    auto level = [&](const char* name, const char* help, int id, int now, Action::Kind k) {
+        const float sw = std::min(210.0f, w * 0.4f), cy = row(name, help, nullptr, sw + 60);
+        const float q = slider(id, {rx - 60 - sw, cy - 14, sw, 28}, now / 100.0f, [=](float f, Action& a) { a.kind = k; a.arg = (int)(f * 100 + 0.5f); });
         label(std::to_string((int)(q * 100 + 0.5f)) + " %", rx, cy, Body, T.sub, Right);
+    };
+    level("Volume", "", 4, p.volume, Action::Volume);
+    level("Volume de la musique", "Par rapport à la voix d'Alexa", 6, p.music, Action::MusicVolume);
+    choice("5.1 virtuel", "Pour la musique, au casque", {"Non", "Léger", "Moyen", "Fort"}, p.surround, Action::SoundMode, false);
+    choice("Sonnerie", "Pour les minuteurs et les alarmes", {"Classique", "Douce", "Carillon", "Insistante"}, p.ring, Action::Ring, false);
+    flip("Petits sons", "", p.sounds, Action::Sounds);
+    group("PERSONNALISATION", 9 + (v.extra.size() > 4 ? 1 : 0));
+    {
+        static const char* NAMES[] = {"Auto", "Français", "English", "Español", "Deutsch", "Italiano"};
+        value("Langue", "Alexa, elle, répond en français", NAMES[p.lang % 6], act(Action::Language));
     }
-    group("APPARENCE", 5);
+    if (v.extra.size() > 4) value("Taille de l'affichage", "", v.extra[4].second, act(Action::Extra, 4));
     {
         float sw = 8;
-        for (auto n : {"Sombre", "Clair"}) sw += width(n, Body) + 28;
+        for (auto n : {"Sombre", "Clair"}) sw += wid(n, Body) + 28;
         const float cy = row("Thème", "", nullptr);
         const bool light = p.light;
         segments(rx - sw, cy - 19, {"Sombre", "Clair"}, light, [=](int i) { return i == (int)light ? Fn([](Action&) {}) : act(Action::Theme); });
@@ -1686,14 +1956,23 @@ static void settingsPage(const View& v, const Rect& r)
             const float cx = rx - 14 - (4 - i) * 36;
             const bool on = hit({cx - 16, cy - 16, 32, 32}, act(Action::Accent, i + 1));
             if (i == p.accent % 5 || on) {
-                disc(cx, cy, 15, i == p.accent % 5 ? T.text : T.sub);
-                disc(cx, cy, 13, T.card);
+                arc(cx, cy, 15, 2, 1, i == p.accent % 5 ? T.text : T.sub);
             }
             disc(cx, cy, 11, ACCENTS[i]);
         }
     }
+    {
+        const float sw = std::min(210.0f, w * 0.4f), cy = row("Effet verre", "Transparence des panneaux", nullptr, sw + 60);
+        const float q = slider(5, {rx - 60 - sw, cy - 14, sw, 28}, p.glass / 100.0f, [](float k, Action& a) { a.kind = Action::Glass; a.arg = (int)(k * 100 + 0.5f) + 1; });
+        label(std::to_string((int)(q * 100 + 0.5f)) + " %", rx, cy, Body, T.sub, Right);
+    }
+    choice("Fond", "", {"Aurore", "Vif", "Uni"}, p.backdrop, Action::Backdrop, false);
+    choice("Animation de la voix", "Quand tu parles et quand Alexa répond", {"Onde", "Orbe", "Discrète"}, p.voice, Action::VoiceFx, true);
     flip("Photos au repos", "Après une minute, tes photos s'affichent en grand avec l'heure", p.photos, Action::Photos);
-    flip("Petits sons", "", p.sounds, Action::Sounds);
+    {
+        const bool on = window::fullscreen(), hot = over({x, y, w, h});
+        toggle(rx - 44, row("Plein écran", "Touche F11", [](Action&) { window::toggleFullscreen(); }), on, hot, "plein");
+    }
     if (v.extra.size() > 1) flip("Toujours au premier plan", "", v.extra[1].second == "Oui", Action::Extra, 1);
     if (v.extra.size() > 3) {
         group("WINDOWS", 3);
@@ -1710,7 +1989,7 @@ static void settingsPage(const View& v, const Rect& r)
         const float cy = row("Déconnecter ce compte", v.confirmUnlink ? "Clique encore pour confirmer" : "", nullptr), bw = buttonW(t, 0);
         button({rx - bw, cy - 18, bw, 36}, t, 0, v.confirmUnlink ? Danger : Normal, act(Action::Unlink));
     }
-    label("ALXamz " + v.build + " · application non officielle", x + 2, y + 2, Small, T.sub);
+    label("ALXamz, non officiel - " + v.build, x + 2, y + 2, Small, T.sub);
     scrollEnd(SettingsPage, r, y + 26);
 }
 
@@ -1729,7 +2008,7 @@ static void chooser(const View& v)
         const int line = i / per, in = std::min(per, n + 1 - line * per);
         const float x = cx - (in - 1) * gap / 2 + (i % per) * gap, cy = y + R + line * (2 * R + 72);
         const bool on = hit({x - gap / 2 + 6, cy - R - 8, gap - 12, 2 * R + 64}, act(i < n ? Action::ChooseProfile : Action::AddProfile, i));
-        if (on || (i == v.cursor && n)) disc(x, cy, R + 6, on ? T.accent : T.card2), disc(x, cy, R + 3, T.bg);
+        if (on || (i == v.cursor && n)) arc(x, cy, R + 6, 3, 1, on ? T.accent : T.card2);
         if (i < n) avatar(v.profiles[i], x, cy, R);
         else {
             disc(x, cy, R, T.card2);
@@ -1799,21 +2078,21 @@ static void header(const View& v, const Rect& r, const std::string& title, Fn cl
             right -= 44;
         }
     }
-    const float tw = width(title, Title), mid = r.x + r.w / 2;
+    const float tw = wid(title, Title), mid = r.x + r.w / 2;
     if (mid - tw / 2 > left + 6 && mid + tw / 2 < right - 6) label(title, mid, cy, Title, T.text, Center);
     else label(fit(title, right - left - 12, Title), left + 6, cy, Title, T.text);
     rect(r.x + 1, r.y + 65, r.w - 2, 1, T.card);
 }
 static void weatherPage(const View& v, const Rect& r)
 {
-    if (!v.forecast) return nothing(r, I_SUN, v.city.empty() ? "Quelle est ta ville ?" : "", v.list.loading ? "Chargement…" : v.city.empty() ? "Choisis-la avec le bouton au-dessus : les prévisions s'afficheront ici, et Alexa s'en servira pour ses fiches." : "Prévisions inaccessibles pour « " + v.city + " ». Vérifie la connexion ou le nom de la ville.");
+    if (!v.forecast) return nothing(r, I_SUN, v.city.empty() ? "Quelle est ta ville ?" : "", v.list.loading ? "Chargement…" : v.city.empty() ? "Choisis-la avec le bouton au-dessus : les prévisions s'afficheront ici, et Alexa s'en servira pour ses fiches." : "Prévisions inaccessibles. Vérifie la connexion ou le nom de la ville.");
     const Forecast& f = *v.forecast;
     const float x = r.x + PAD, w = r.w - 2 * PAD;
     float y = scrollBegin(Weather, r);
     const Color top = f.icon == I_SUN ? rgb(0x3B, 0x8F, 0xE8) : rgb(0x55, 0x6B, 0x8C), low = f.icon == I_SUN ? rgb(0x1D, 0x4E, 0x9E) : rgb(0x2E, 0x3C, 0x57);
     roundGrad(x, y, w, 176, 20, top, low);
-    label(fit(f.city, w - 130, Title), x + 20, y + 30, Title, WHITE);
-    label(fit(f.country, w - 130, Small), x + 20, y + 52, Small, rgb(255, 255, 255, 200));
+    label0(fit0(f.city, w - 130, Title), x + 20, y + 30, Title, WHITE);
+    label0(fit0(f.country, w - 130, Small), x + 20, y + 52, Small, rgb(255, 255, 255, 200));
     icon(f.icon, x + w - 62, y + 62, 76, WHITE);
     label(std::to_string(f.now) + "°", x + 18, y + 104, Clock, WHITE);
     label(f.label, x + 20, y + 150, Body, WHITE);
@@ -1861,9 +2140,9 @@ static void weatherPage(const View& v, const Rect& r)
         const float X = x + 24 + at * step;
         rect(X, y + 34, 1, 68, T.sub);
         disc(X, py(h.temp), 5, T.accent);
-        const std::string t = h.name + " : " + std::to_string(h.temp) + "°, pluie " + std::to_string(h.rain) + " %";
-        const float tw = width(t, Small) + 22, tx = std::min(x + w - tw - 6, std::max(x + 6, X - tw / 2));
-        round(tx, y + 6, tw, 26, 13, T.light ? T.text : T.card2);
+        const std::string t = h.name + " : " + std::to_string(h.temp) + "°, " + L("pluie") + " " + std::to_string(h.rain) + " %";
+        const float tw = wid(t, Small) + 22, tx = std::min(x + w - tw - 6, std::max(x + 6, X - tw / 2));
+        round(tx, y + 6, tw, 26, 13, T.light ? T.text : T.solid);
         label(t, tx + 11, y + 19, Small, T.light ? WHITE : T.text);
     }
     y += 184;
@@ -2003,9 +2282,31 @@ void draw(const View& v)
     s_anim = v.recording || v.speaking || v.ringing || v.busy || v.music == 1 || s_pressed;
     s_levels.push_back(v.level);
     if (s_levels.size() > 200) s_levels.pop_front();
+    // Changement de page, de fiche ou de thème : fondu depuis l'image précédente, et léger glissement.
+    static std::string scene, frame;
+    static Rect fade = {0, 0, 0, 0}, shownAt = {0, 0, 0, 0}, wasAt = {0, 0, 0, 0};
+    static bool leaving = false;  // où fondre ; place du panneau à l'image précédente
+    // Ce qui change tout l'écran d'un coup ; le reste ne concerne que le panneau.
+    const std::string whole = std::string(v.choosing ? "c" : "") + (v.linking ? "l" : "") + (s_page == HomePage ? "h" : "") + (v.prefs.light ? "j" : "") + std::to_string(v.prefs.backdrop) + std::to_string(lang::current()) + (s_center ? "" : "x");
+    static std::vector<uint32_t> before;
+    static long long since = 0;
+    const std::string now = std::to_string(s_page) + (s_apps ? "+" : "") + (v.choosing ? "c" : "") + (v.linking ? "l" : "") + (v.lyricsOn && v.music ? "p" : "") + (s_grow > 0 ? "g" : "") + (v.prefs.light ? "j" : "") + std::to_string(v.prefs.backdrop) + std::to_string(lang::current()) + (v.card ? v.card->title + v.card->sub : "");
+    if (now != scene && !scene.empty()) {
+        before = surface.px;
+        since = s_now;
+        fade = whole != frame ? Rect{0, 0, W, H} : shownAt;
+        leaving = whole == frame && shownAt.w > 0 && s_page == Home && !v.card && !(v.lyricsOn && v.music);
+        wasAt = shownAt;
+    }
+    scene = now;
+    frame = whole;
+    const float open = std::min(1.0f, (s_now - since) / 260.0f);
+    s_move = (1 - open) * (1 - open) * (1 - open);
+    if (open < 1) s_anim = true;
     keepPicture(v);
     unclip();
-    aurora(T.bg, T.glow1, T.glow2);
+    aurora(T.bg, T.glow1, T.glow2, T.glow3);
+    feel(v);
     window::edit(v.choosing || v.linking ? nullptr : &s_say);
 
     // Au repos depuis une minute : photo du dossier Images en plein écran, avec l'heure. Le moindre geste la referme.
@@ -2022,7 +2323,7 @@ void draw(const View& v)
         label(v.date, 48, H - 40, Title, WHITE);
         float y = H - 44;
         for (size_t i = 0; i < v.alerts.size() && i < 3; i++, y -= 30) label(v.alerts[i].label + "  " + clockText(v.alerts[i].leftMs), W - 44, y, Title, WHITE, Right);
-        if (!v.nextEvent.empty()) label(fit(v.nextEvent, W * 0.45f, Body), W - 44, y, Body, WHITE, Right);
+        if (!v.nextEvent.empty()) label0(fit0(v.nextEvent, W * 0.45f, Body), W - 44, y, Body, WHITE, Right);
         hit({0, 0, W, H}, [](Action&) { moved = s_now; }, true);
     } else if (v.choosing && !v.linking) chooser(v);
     else {
@@ -2037,20 +2338,29 @@ void draw(const View& v)
         s_center = !any || (W - pw - 8 >= 520 && !s_grow);
         if (any && !s_center) pw = full;
         if (!any) s_grow = 0;
-        static bool shown = false;
-        static long long since = 0;
-        if (any != shown) since = s_now;
-        shown = any;
-        const float e = std::min(1.0f, (s_now - since) / 200.0f), slide = (1 - e) * (1 - e) * 90;
-        if (e < 1) s_anim = true;
-        const Rect side = {std::floor(W - pw - 8 + (any ? slide : 0)), 8, pw, body - 16};
-        const float right = any ? W - pw - 8 : W;
+        // Le panneau arrive du bord et la conversation se resserre en même temps.
+        static float edge = -1;
+        static long long tick = 0;
+        const float goal = any ? W - pw - 8 : W + 12, dt = std::min(0.05f, (s_now - tick) / 1000.0f);
+        tick = s_now;
+        if (edge < 0 || !s_center || std::fabs(goal - edge) < 0.7f || std::fabs(goal - edge) > W) edge = goal;
+        else {
+            edge += (goal - edge) * (1 - std::exp(-dt * 15));
+            s_anim = true;
+        }
+        const float slide = any && std::fabs(goal - edge) < 60 ? 22 * s_move : 0;
+        const Rect side = {std::floor(edge + slide), 8, pw, body - 16};
+        const float right = std::min(W, edge);
+        shownAt = any ? Rect{side.x, side.y, W - side.x, side.h} : Rect{0, 0, 0, 0};
         sidebar(v, body);
         if (s_center) {
             topBar(v, right);
             const float left = 88;
             Rect mid = {left, 66, right - left, body - 66};
-            if (!any && W > 900) mid = {left, 66, W - 2 * left, body - 66};  // bien au milieu de la fenêtre
+            if (W > 900) {  // sans panneau : bien au milieu de la fenêtre
+                const float part = std::min(1.0f, std::max(0.0f, (W + 12 - edge) / 404));
+                mid.w = std::floor((W - 2 * left) + ((right - left) - (W - 2 * left)) * part);
+            }
             push(mid);
             homePage(v, mid);
             pop();
@@ -2067,6 +2377,12 @@ void draw(const View& v)
             } else content(v, side);
             pop();
         }
+        // Fermeture : l'ancien panneau repart vers le bord.
+        if (any) leaving = false;
+        if (leaving) {
+            if (edge < W && !before.empty()) slideOut(before, wasAt.x, wasAt.y, wasAt.w, wasAt.h, 22, wasAt.x + (edge - (wasAt.x)));
+            else leaving = false;
+        }
         if (v.music) playerBar(v, {8, body, W - 16, bar - 8});
         // Sonnerie, ou petit message
         if (v.ringing) {
@@ -2082,30 +2398,43 @@ void draw(const View& v)
             hit(b, act(Action::StopSound));
             round(b.x, b.y, b.w, b.h, 18, WHITE);
             label("Arrêter", b.x + 49, b.y + 18, Body, RED, Center);
-        } else if (s_now < s_toastUntil && !s_center && !v.linking) {
+        } else if (s_now < s_toastUntil && (!s_center || s_toastAlways) && !v.linking) {
             const Lines l = wrap(s_toast, 420, Body);
             const int n = std::min<int>(5, l.size());
             float tw = 0;
-            for (int i = 0; i < n; i++) tw = std::max(tw, width(l[i], Body));
+            for (int i = 0; i < n; i++) tw = std::max(tw, wid(l[i], Body));
             const Rect t = {std::floor((W - tw - 74) / 2), body - 28 - (n * 22 + 24), tw + 74, n * 22 + 24.0f};
             shadow(t, 20);
             hit(t, [](Action&) { s_toastUntil = 0; });
-            round(t.x, t.y, t.w, t.h, 20, T.card2);
+            round(t.x, t.y, t.w, t.h, 20, T.solid);
             if (s_toastBad) icon(0xe88e, t.x + 28, t.y + t.h / 2, 20, T.accent);
             else ring(t.x + 28, t.y + t.h / 2, 10, 0);
             for (int i = 0; i < n; i++) text(i == n - 1 && (int)l.size() > n ? fit(l[i] + " " + l[i + 1], 420, Body) : l[i], t.x + 52, t.y + 12 + i * 22, Body, T.text);
         }
         s_clips.clear();
         unclip();
+        voiceFx(v, s_center ? s_box : Rect{0, 0, 0, 0});
         if (!s_tip.empty() && !s_pressed) {
-            const float w = width(s_tip, Small) + 24;
-            round(s_tipX, s_tipY - 15, w, 30, 15, T.light ? T.text : T.card2);
+            const float w = wid(s_tip, Small) + 24;
+            round(s_tipX, s_tipY - 15, w, 30, 15, T.light ? T.text : T.solid);
             label(s_tip, s_tipX + 12, s_tipY, Small, T.light ? WHITE : T.text);
         }
         if (v.linking) linkModal(v);
         else if (s_page == HomePage) homeModal(v);
+        else if (s_phone) phoneModal();
         s_blocked = false;
     }
+    if (open < 1) {
+        s_clips.clear();
+        unclip();
+        if (leaving) {}
+        else if (fade.w > 0) {
+            clip(fade.x, fade.y, fade.w, fade.h);
+            const float k = std::max(0.0f, 1 - open * (frame == whole && fade.w < W ? 2.3f : 1.2f));
+            crossfade(before, k * k);
+            unclip();
+        }
+    } else if (!before.empty() && !leaving) before = std::vector<uint32_t>();
     window::cursor(s_pressed && s_slide ? window::Hand : s_cursor);
     window::lively(s_anim);
     end();
@@ -2169,6 +2498,8 @@ std::string window::ask(const std::string& hint, const std::string& initial, con
     e.anchor = 0;  // tout est sélectionné : taper remplace
     clearKeys();
     std::vector<uint32_t> behind = surface.px;
+    const std::vector<uint32_t> first = behind;
+    const long long opened = platform::nowMs();
     for (uint32_t& p : behind) p = mix(p, BLACK, 0.55f) | 0xFF000000;
     int answer = 0;
     edit(&e, true);
@@ -2201,18 +2532,22 @@ std::string window::ask(const std::string& hint, const std::string& initial, con
         if (behind.size() == surface.px.size()) surface.px = behind;
         else screen(true, T.bg);
         const float w = std::min(480.0f, W - 40);
-        const Rect r = {std::floor((W - w) / 2), std::floor(H / 2 - 110), w, 200};
+        const float open = std::min(1.0f, (s_now - opened) / 220.0f), move = (1 - open) * (1 - open);
+        const Rect r = {std::floor((W - w) / 2), std::floor(H / 2 - 110 + 26 * move), w, 200};
         shadow(r, 20);
-        panel(r, 20, T.card);
-        label(fit(hint, w - 56, Title), r.x + PAD, r.y + 38, Title, T.text);
-        round(r.x + PAD, r.y + 68, w - 56, 46, 12, T.accent);
+        sheet(r, 20);
+        label(fit(hint, w - 56, Title), r.x + 28, r.y + 38, Title, T.text);
+        round(r.x + 28, r.y + 68, w - 56, 46, 12, T.accent);
         round(r.x + 29.5f, r.y + 69.5f, w - 59, 43, 11, T.bg);
         field(e, {r.x + 44, r.y + 72, w - 88, 38}, "", true);
         const float bw = (w - 66) / 2;
-        button({r.x + PAD, r.y + 136, bw, 42}, "Annuler", 0, Normal, [&](ui::Action&) { answer = 2; });
+        button({r.x + 28, r.y + 136, bw, 42}, "Annuler", 0, Normal, [&](ui::Action&) { answer = 2; });
         button({r.x + 38 + bw, r.y + 136, bw, 42}, ok.empty() ? "Valider" : ok, 0, Primary, [&](ui::Action&) { answer = 1; });
+        s_clips.clear();
+        unclip();
+        if (open < 1) crossfade(first, move);
         cursor(s_cursor);
-        lively(false);
+        lively(open < 1);
         present();
     }
     edit(&s_say);

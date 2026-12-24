@@ -99,10 +99,11 @@ struct Action {
     enum Kind {
         None, MicDown, Write, ToggleWake, Quick, EditQuick, Select, Refresh, CloseLink, Link, Unlink, StopSound,
         PlayPause, Next, Previous, Seek, PlayRadio, PlayFile, TimerStart, TimerCancel, ChronoToggle, ChronoReset, AlarmSet, ReminderSet, Row, RowStep, RowLong, RowOpen, ListButton, HomePower, HomeDim, HomeColor, HomeWhite, HomeTemp, Lyrics, StepNext, StepPrev, StepRead, StepTimer, ToCart, Favorite,
-        Sens, Follow, Volume, Sounds, Theme, Accent, Dim, Cards, Photos, Diagnostic, ChooseProfile, AddProfile, SwitchProfile, ProfilePhoto, ProfilePrime, PcSync, Extra, PickAccount, Language,
+        Sens, Follow, Volume, Sounds, Theme, Accent, Dim, Cards, Photos, Diagnostic, ChooseProfile, AddProfile, SwitchProfile, ProfilePhoto, ProfilePrime, PcSync, Extra, PickAccount, Language, Glass, Backdrop, VoiceFx, SoundMode, Speech, Ring, MusicVolume, BigText, Depth,
         Say, RadioSearch, RadioTry, RadioAdd, RadioDrop, PlayPath, CloseCard, StepGo, SideRow  // version PC : phrase tapée, fermer la fiche, aller à une étape, choisir une liste
     } kind = None;
     int arg = 0;  // rang dans une liste, valeur, ou durée en secondes
+    int page = -1;          // télécommande : la ligne est sur cette page, même si une autre est affichée
     std::string text = {};  // version PC : phrase tapée (Say), intensité choisie (RowStep, HomeDim)
 };
 // Couleurs proposées pour les lampes : nom attendu par Amazon et couleur affichée.

@@ -14,7 +14,7 @@
 ![Nintendo 3DS](https://img.shields.io/badge/Nintendo%203DS-.cia%20%2F%20.3dsx-D12228?style=flat-square&labelColor=12161D)
 ![Windows](https://img.shields.io/badge/Windows-10%20%2F%2011-0078D4?style=flat-square&labelColor=12161D)
 ![C++17](https://img.shields.io/badge/C%2B%2B-17-00599C?style=flat-square&logo=cplusplus&labelColor=12161D)
-![Langues](https://img.shields.io/badge/3DS-FR%20%7C%20EN%20%7C%20ES%20%7C%20DE%20%7C%20IT-4CB4FF?style=flat-square&labelColor=12161D)
+![Langues](https://img.shields.io/badge/Langues-FR%20%7C%20EN%20%7C%20ES%20%7C%20DE%20%7C%20IT-4CB4FF?style=flat-square&labelColor=12161D)
 
 [**Télécharger**](https://github.com/xxlplay37/ALXamz/releases/latest) · [Installation](#installation) · [Fonctions](#fonctions) · [Vie privée](#vie-privée) · [Sources](#sources-et-remerciements)
 
@@ -23,7 +23,7 @@
 > [!NOTE]
 > Projet amateur, sans lien avec Amazon ni Nintendo. Alexa est une marque d'Amazon. L'application utilise une API non documentée : Amazon peut la modifier ou la bloquer à tout moment.
 
-**In English:** unofficial, standalone Alexa client for the Nintendo 3DS (custom firmware) and Windows. The 3DS interface is available in English, French, Spanish, German and Italian. Alexa answers in French for now.
+**In English:** unofficial, standalone Alexa client for the Nintendo 3DS (custom firmware) and Windows. The interface is available in English, French, Spanish, German and Italian. Alexa answers in French for now.
 
 ## Captures
 
@@ -37,7 +37,13 @@
 |:---:|:---:|
 | <img src="docs/pc-maison.jpg" alt="Accueil et maison connectée"> | <img src="docs/pc-meteo.jpg" alt="Page Météo"> |
 
-<img src="docs/pc-clair.jpg" alt="Thème clair, avec les minuteurs">
+| Alexa répond : onde lumineuse | Thème clair |
+|:---:|:---:|
+| <img src="docs/pc-voix.jpg" alt="Onde lumineuse pendant la réponse"> | <img src="docs/pc-clair.jpg" alt="Thème clair, avec les minuteurs"> |
+
+### Télécommande sur téléphone
+
+<img src="docs/mobile.jpg" alt="Télécommande : conversation, maison connectée, minuteurs et notes" width="720">
 
 *Captures faites avec un compte de démonstration. Les écrans 3DS sont dessinés sur PC : le rendu peut différer légèrement sur la console.*
 
@@ -56,10 +62,15 @@
 | Listes, notes, routines, calendrier, actualités, sons d'ambiance | ✅ | ✅ |
 | Jusqu'à 6 comptes, avec photo et pastille Prime | ✅ | ✅ |
 | Thème clair ou sombre, 5 couleurs | ✅ | ✅ |
-| Interface en 5 langues | ✅ | Français |
+| Personnalisation : effet verre réglable, fonds, animation de la voix | ✅ | ✅ |
+| Interface en 5 langues | ✅ | ✅ |
+| Volume de la musique séparé, choix de la sonnerie, voix d'Alexa désactivable | ✅ | ✅ |
+| Relief 3D, son surround, grands caractères | ✅ | |
+| 5.1 virtuel au casque, plein écran | | ✅ |
 | Page Météo complète : courbe sur 24 h, semaine | | ✅ |
 | Recherche parmi des milliers de radios | | ✅ |
 | **Ctrl + Alt + Espace** pour parler depuis n'importe quel programme | | ✅ |
+| Télécommande depuis un téléphone du même Wi-Fi | | ✅ |
 | Marche en arrière-plan, notifications, lancement avec Windows | | ✅ |
 
 ## Installation
@@ -82,6 +93,16 @@ Télécharge `ALXamz-PC.zip`, décompresse-le et lance `ALXamz.exe` (Windows 10 
 - **Sans 3DS :** choisis **Ajouter** et suis la page qui s'ouvre dans le navigateur.
 
 L'échange se fait sur le réseau local, chiffré avec le code, et seulement de la 3DS vers le PC. Évite d'utiliser le même compte sur les deux en même temps : Amazon les voit comme un seul appareil.
+
+### Télécommande (Android, iPhone)
+
+Elle pilote la version Windows : parler ou écrire à Alexa, musique et volume, maison, minuteurs, notes. Elle ne marche pas sans le PC.
+
+1. Sur le PC : **Réglages**, active **Télécommande**. Si le téléphone ne trouve pas le PC, clique sur **Débloquer le pare-feu**.
+2. Scanne le QR code avec un téléphone du même Wi-Fi et ouvre la page. Sans QR code : ouvre l'application, elle cherche le PC, puis tape le code affiché.
+3. **Android :** touche **Installer** (accepte les sources inconnues), puis reviens sur la page et touche **Ouvrir**. L'application ajoute la dictée du téléphone et les touches de volume. **iPhone :** bouton Partager, puis **Sur l'écran d'accueil**.
+
+Le QR code donne le contrôle d'ALXamz : ne le partage pas. **Nouvelle clé** déconnecte tous les téléphones.
 
 ## Commandes
 
@@ -110,11 +131,13 @@ L'échange se fait sur le réseau local, chiffré avec le code, et seulement de 
 | Écrire, puis Entrée | Envoyer à Alexa |
 | Espace maintenu (champ vide) | Parler |
 | Ctrl + Alt + Espace | Parler depuis n'importe quel programme |
+| F11 | Plein écran |
 | Échap | Arrêter, fermer, revenir |
 | Ctrl + P | Lecture / pause |
 | Ctrl + flèches | Reculer ou avancer de 10 s |
 | F5 / F2 | Se reconnecter / compte et clé vocale |
 | Clic droit sur un raccourci | Le modifier |
+| Clic droit sur un message | Le copier |
 
 </details>
 
@@ -125,7 +148,7 @@ L'échange se fait sur le réseau local, chiffré avec le code, et seulement de 
 
 **Fichiers.** Les données sont dans `sdmc:/3ds/alexa3ds/` sur 3DS et `%APPDATA%\ALXamz` sur PC. `radios.txt` contient une ligne `Nom|adresse` par radio, `raccourcis.txt` une commande par ligne. Sur 3DS, les morceaux vont dans `sdmc:/music` et les photos de l'écran de repos dans `sdmc:/photos`. Sur PC, ce sont les dossiers Musique et Images.
 
-**Langue.** Sur 3DS : **Réglages**, **Langue**. « Auto » suit la langue de la console. Alexa répond toujours en français, et les phrases à lui dire restent donc en français.
+**Langue.** **Réglages**, **Langue**. « Auto » suit la langue de la console ou de Windows. Alexa répond toujours en français, et les phrases à lui dire restent donc en français.
 
 </details>
 
@@ -136,6 +159,7 @@ L'échange se fait sur le réseau local, chiffré avec le code, et seulement de 
 
 - Le mot de passe est saisi sur le site d'Amazon. L'application ne le voit jamais.
 - Le mot magique est reconnu sur l'appareil. Le son part chez Amazon seulement après « Alexa » ou un appui sur le micro.
+- La télécommande est coupée par défaut. Les échanges restent sur le réseau local, chiffrés avec la clé du QR code. Avec l'application Android, la dictée passe par le service vocal du téléphone (souvent Google).
 - `log.txt` est conçu pour ne contenir ni jeton ni clé. Relis-le quand même avant de le publier.
 
 <details>
@@ -164,6 +188,7 @@ Sous Linux x86_64 ou WSL, avec `bash`, `curl`, `perl`, `tar` et `patch` :
 
 ```bash
 ./build.sh          # out/ALXamz.cia et out/ALXamz.3dsx
+./build_mobile.sh   # out/ALXamz-Telecommande.apk, à lancer avant build_pc.sh
 ./build_pc.sh       # out/ALXamz-PC.zip pour Windows
 ./tests/run.sh      # tests avec un faux serveur, sans compte Amazon
 ```
@@ -174,6 +199,7 @@ Le premier lancement télécharge les outils (environ 500 Mo) dans `~/.cache/alx
 |---|---|
 | `source/` | Moteur commun et interface 3DS |
 | `pc/` | Interface et fenêtre de la version Windows |
+| `mobile/` | Application Android de la télécommande |
 | `romfs/` | Certificats, radios et capacités déclarées à Alexa |
 | `tests/` | Tests automatiques et faux serveur Amazon |
 | `tools/` | Installation des outils de compilation |

@@ -20,6 +20,8 @@ void close();
 bool pump();                                    // lit clavier et souris ; false : fenêtre fermée
 void present();
 void setTopmost(bool on);
+void toggleFullscreen();                        // F11
+bool fullscreen();
 void setTheme(bool dark, uint32_t caption);     // couleur de la barre de titre (Windows)
 void edit(Edit* e, bool modal = false);         // où va le clavier ; nullptr : nulle part
 bool takeEnter();                               // Entrée a été appuyée dans le champ
@@ -32,6 +34,9 @@ float takeWheel();
 enum Cursor { Arrow, Hand, Beam };
 void cursor(Cursor c);
 void lively(bool on);                           // une animation est en cours : 60 images par seconde
+void copy(const std::string& text);              // presse-papiers
+void setZoom(float z);
+int systemLanguage();                           // langue de Windows, numéros de lang.h
 void openUrl(const std::string& url);
 }
 namespace pcapp {  // réglages ajoutés à la page Réglages

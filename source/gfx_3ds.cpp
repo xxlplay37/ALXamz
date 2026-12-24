@@ -7,13 +7,15 @@
 #include <vector>
 
 namespace gfx {
-static C3D_RenderTarget *s_top, *s_bottom;
+static C3D_RenderTarget *s_top, *s_right, *s_bottom;
+static bool s_eye = false;  // œil droit
 static C2D_TextBuf s_buf, s_measure;
 static C2D_Font s_fonts[5], s_ico[3];
 static float s_scale[5], s_icoScale[3];
 
 // Disques lissés, un par rayon utilisé, dessinés à la bonne taille au premier usage.
 constexpr int AW = 512, AH = 512;
+static C3D_Tex s_haze;
 static C3D_Tex s_atlas, s_soft;  // s_soft : grand disque redimensionné, pour les halos animés
 struct Spot { int x, y; };
 static std::map<int, Spot> s_spots;  // clé : diamètre
@@ -53,6 +55,16 @@ static void paintDisc(C3D_Tex& t, int ox, int oy, int d)
         }
 }
 
+static void paintRing(C3D_Tex& t, int ox, int oy, int d)  // cercle d'un pixel d'épaisseur
+{
+    const float r = d / 2.0f;
+    for (int y = 0; y < d; y++)
+        for (int x = 0; x < d; x++) {
+            const float dx = x + 0.5f - r, dy = y + 0.5f - r, k = r - std::sqrt(dx * dx + dy * dy), a = std::fmin(1, std::fmax(0, std::fmin(k + 0.5f, 1.5f - k)));
+            poke(t, ox + x, oy + y, 0xFFFFFF00 | (u32)(a * 255 + 0.5f));
+        }
+}
+
 static void clearTex(C3D_Tex& t)
 {
     for (u32 i = 0; i < (u32)t.width * t.height; i++) ((u32*)t.data)[i] = 0xFFFFFF00;
@@ -79,6 +91,7 @@ void init()
     C2D_Init(8192);
     C2D_Prepare();
     s_top = C2D_CreateScreenTarget(GFX_TOP, GFX_LEFT);
+    s_right = C2D_CreateScreenTarget(GFX_TOP, GFX_RIGHT);
     s_bottom = C2D_CreateScreenTarget(GFX_BOTTOM, GFX_LEFT);
     s_buf = C2D_TextBufNew(4096);
     s_measure = C2D_TextBufNew(1024);
@@ -95,6 +108,14 @@ void init()
     clearTex(s_soft);
     paintDisc(s_soft, 1, 1, 126);
     C3D_TexFlush(&s_soft);
+    C3D_TexInit(&s_haze, 64, 64, GPU_RGBA8);
+    C3D_TexSetFilter(&s_haze, GPU_LINEAR, GPU_LINEAR);
+    for (int y = 0; y < 64; y++)
+        for (int x = 0; x < 64; x++) {
+            const float dx = (x - 31.5f) / 31, dy = (y - 31.5f) / 31, k = std::fmax(0, 1 - dx * dx - dy * dy);
+            poke(s_haze, x, y, 0xFFFFFF00 | (u32)(k * k * 255 + 0.5f));
+        }
+    C3D_TexFlush(&s_haze);
 }
 
 static void bury(Img* i)
@@ -111,6 +132,7 @@ void shutdown()
     for (auto f : s_ico) if (f) C2D_FontFree(f);
     C3D_TexDelete(&s_atlas);
     C3D_TexDelete(&s_soft);
+    C3D_TexDelete(&s_haze);
     C2D_TextBufDelete(s_buf);
     C2D_TextBufDelete(s_measure);
     C2D_Fini();
@@ -126,9 +148,18 @@ void begin()
 }
 void screen(bool top, Color c)
 {
-    C2D_TargetClear(top ? s_top : s_bottom, c);
-    C2D_SceneBegin(top ? s_top : s_bottom);
+    C3D_RenderTarget* t = !top ? s_bottom : s_eye ? s_right : s_top;
+    s_eye = false;
+    C2D_TargetClear(t, c);
+    C2D_SceneBegin(t);
 }
+float stereo(bool on)
+{
+    const float v = on && s_right ? osGet3DSliderState() : 0;
+    if (gfxIs3D() != (v > 0)) gfxSet3D(v > 0);
+    return v;
+}
+void rightEye() { s_eye = true; }
 void end() { C3D_FrameEnd(0); }
 
 static float snap(float v) { return std::floor(v + 0.5f); }
@@ -143,9 +174,24 @@ void grad(float x, float y, float w, float h, Color a, Color b)
     if (h > 0) C2D_DrawRectangle(x, y, 0, w, h, a, a, b, b);
 }
 
-static bool spot(int d, Spot& s)
+void mesh(float x, float y, float w, float h, Color a, Color b, Color c, Color d) { C2D_DrawRectangle(x, y, 0, w, h, a, b, c, d); }
+
+void strip(float x0, float y0, float x1, float y1, float h, Color m, Color e)
 {
-    auto it = s_spots.find(d);
+    for (float k : {-h, h}) {
+        C2D_DrawTriangle(x0, y0, m, x1, y1, m, x0, y0 + k, e, 0);
+        C2D_DrawTriangle(x1, y1, m, x1, y1 + k, e, x0, y0 + k, e, 0);
+    }
+}
+void shift(float dx, float dy)
+{
+    C2D_ViewReset();
+    if (dx || dy) C2D_ViewTranslate(snap(dx), snap(dy));
+}
+
+static bool spot(int d, Spot& s, bool ring = false)
+{
+    auto it = s_spots.find(ring ? -d : d);
     if (it != s_spots.end()) {
         s = it->second;
         return true;
@@ -157,11 +203,11 @@ static bool spot(int d, Spot& s)
     }
     if (s_ay + d > AH) return false;
     s = {s_ax, s_ay};
-    paintDisc(s_atlas, s.x, s.y, d);
+    (ring ? paintRing : paintDisc)(s_atlas, s.x, s.y, d);
     C3D_TexFlush(&s_atlas);
     s_ax += d + 1;
     s_ah = s_ah > d ? s_ah : d;
-    s_spots[d] = s;
+    s_spots[ring ? -d : d] = s;
     return true;
 }
 
@@ -175,6 +221,8 @@ static void blit(C3D_Tex& t, float u, float v, float w, float h, float x, float 
 }
 
 void glow(float cx, float cy, float r, Color c) { blit(s_soft, 0, 0, 128, 128, cx - r * 64 / 63, cy - r * 64 / 63, r / 63, c); }
+
+void haze(float cx, float cy, float r, Color c) { blit(s_haze, 0, 0, 64, 64, cx - r, cy - r, r / 32, c); }
 
 void disc(float cx, float cy, float r, Color c)
 {
@@ -202,6 +250,47 @@ void round(float x, float y, float w, float h, float r, Color c)
     rect(x + q, y, w - 2 * q, q, c);
     rect(x, y + q, w, h - 2 * q, c);
     rect(x + q, y1 - q, w - 2 * q, q, c);
+}
+
+static void blit2(float u, float v, float q, float x, float y, Color top, Color bottom)  // quart de disque, en dégradé
+{
+    Tex3DS_SubTexture sub = {(u16)q, (u16)q, u / AW, 1 - v / AH, (u + q) / AW, 1 - (v + q) / AH};
+    C2D_Image img = {&s_atlas, &sub};
+    C2D_ImageTint t;
+    C2D_SetImageTint(&t, C2D_TopLeft, top, 1);
+    C2D_SetImageTint(&t, C2D_TopRight, top, 1);
+    C2D_SetImageTint(&t, C2D_BotLeft, bottom, 1);
+    C2D_SetImageTint(&t, C2D_BotRight, bottom, 1);
+    C2D_DrawImageAt(img, x, y, 0, &t, 1, 1);
+}
+void glass(float x, float y, float w, float h, float r, Color a, Color b, Color ra, Color rb)
+{
+    const float x1 = snap(x + w), y1 = snap(y + h);
+    x = snap(x);
+    y = snap(y);
+    w = x1 - x;
+    h = y1 - y;
+    const int q = (int)std::fmin(r, std::floor(std::fmin(w, h) / 2));
+    Spot s, o;
+    if (q < 2 || !spot(q * 2, s) || !spot(q * 2, o, true)) return round(x, y, w, h, r, mix(a, b, 0.5f));
+    const Color m = mix(a, b, q / h), n = mix(a, b, 1 - q / h), rm = mix(ra, rb, q / h), rn = mix(ra, rb, 1 - q / h);
+    blit2(s.x, s.y, q, x, y, a, m);
+    blit2(s.x + q, s.y, q, x1 - q, y, a, m);
+    blit2(s.x, s.y + q, q, x, y1 - q, n, b);
+    blit2(s.x + q, s.y + q, q, x1 - q, y1 - q, n, b);
+    mesh(x + q, y, w - 2 * q, q, a, a, m, m);
+    if (h > 2 * q) mesh(x, y + q, w, h - 2 * q, m, m, n, n);
+    mesh(x + q, y1 - q, w - 2 * q, q, n, n, b, b);
+    blit2(o.x, o.y, q, x, y, ra, rm);
+    blit2(o.x + q, o.y, q, x1 - q, y, ra, rm);
+    blit2(o.x, o.y + q, q, x, y1 - q, rn, rb);
+    blit2(o.x + q, o.y + q, q, x1 - q, y1 - q, rn, rb);
+    rect(x + q, y, w - 2 * q, 1, ra);
+    rect(x + q, y1 - 1, w - 2 * q, 1, rb);
+    if (h > 2 * q) {
+        mesh(x, y + q, 1, h - 2 * q, rm, rm, rn, rn);
+        mesh(x1 - 1, y + q, 1, h - 2 * q, rm, rm, rn, rn);
+    }
 }
 
 void arc(float cx, float cy, float r, float thick, float part, Color c)

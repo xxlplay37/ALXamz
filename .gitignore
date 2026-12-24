@@ -11,6 +11,8 @@
 config.json
 /comptes/
 pc.txt
+telecommande.txt
+/mobile/*.p12
 notes.txt
 log.txt
 log_prev.txt

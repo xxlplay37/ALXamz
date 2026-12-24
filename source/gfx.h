@@ -18,11 +18,19 @@ void shutdown();
 void begin();
 void screen(bool top, Color clear);
 void end();
+float stereo(bool on);  // relief : position du curseur 3D, de 0 à 1 ; 0 s'il est coupé
+void rightEye();        // l'écran du haut suivant est dessiné pour l'œil droit
 
 void rect(float x, float y, float w, float h, Color c);
 void grad(float x, float y, float w, float h, Color top, Color bottom);
+void mesh(float x, float y, float w, float h, Color tl, Color tr, Color bl, Color br);  // une couleur par coin
 void disc(float cx, float cy, float r, Color c);
 void glow(float cx, float cy, float r, Color c);                   // disque dont la taille change sans arrêt (animations)
+void strip(float x0, float y0, float x1, float y1, float half, Color middle, Color edge);  // morceau de ruban, dégradé du centre vers les bords
+void shift(float dx, float dy);  // décale tout ce qui suit (animations) ; 0, 0 : retour à la normale
+// Plaque de verre : dégradé de haut en bas, et liseré clair d'un pixel.
+void glass(float x, float y, float w, float h, float r, Color top, Color bottom, Color rimTop, Color rimBottom);
+void haze(float cx, float cy, float r, Color c);                   // tache ronde aux bords très doux
 void round(float x, float y, float w, float h, float r, Color c);  // rectangle à coins arrondis
 void arc(float cx, float cy, float r, float thick, float part, Color c);  // anneau partiel, part de 0 à 1
 void text(const std::string& s, float x, float y, Font f, Color c, Align a = Left);

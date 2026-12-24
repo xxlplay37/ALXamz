@@ -14,12 +14,22 @@ static void each(P& p, F f)
     f("sons", p.sounds, 1);
     f("theme_clair", p.light, 1);
     f("couleur", p.accent, 4);
-    f("ecran_repos", p.dim, 1);
+    f("ecran_repos", p.dim, 3);
+    f("sortie", p.output, 2);
+    f("son51", p.surround, 3);
+    f("voix_alexa", p.speech, 1);
+    f("sonnerie", p.ring, 3);
+    f("musique", p.music, 100);
+    f("grand_texte", p.big, 1);
+    f("relief", p.depth, 1);
     f("fiches", p.cards, 1);
     f("photos", p.photos, 1);
     f("choix_compte", p.pick, 2);
     f("compte", p.account, 99);
     f("langue", p.lang, 5);
+    f("verre", p.glass, 100);
+    f("fond", p.backdrop, 2);
+    f("animation", p.voice, 2);
 }
 void Prefs::load()
 {

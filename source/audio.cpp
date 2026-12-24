@@ -14,6 +14,15 @@ static ndspWaveBuf s_wave;
 static u64 s_end = 0;
 static float s_volume = 0.8f;
 static volatile bool s_voice = false;
+static int s_ring = 0, s_mode = 0;
+void setRing(int i) { s_ring = i; }
+static void spread(int chn, float v)  // surround : une partie du son passe par les voies arrière simulées par le DSP
+{
+    const float back = s_mode == 1 ? v * 0.75f : 0;
+    float mix[12] = {v, v, back, back};
+    ndspChnSetMix(chn, mix);
+}
+static void outputMode() { ndspSetOutputMode(s_mode == 1 ? NDSP_OUTPUT_SURROUND : s_mode == 2 ? NDSP_OUTPUT_MONO : NDSP_OUTPUT_STEREO); }
 static LightLock s_lock;  // play() vient du thread réseau, stop() et playing() de l'interface
 
 bool init()
@@ -98,13 +107,12 @@ static bool output(const std::string& pcm, long rate)
         memcpy(s_pcm, pcm.data(), pcm.size());
         DSP_FlushDataCache(s_pcm, pcm.size());
         if (s_out == Ndsp) {
-            ndspSetOutputMode(NDSP_OUTPUT_STEREO);
+            audio::outputMode();
             ndspChnReset(0);
             ndspChnSetInterp(0, NDSP_INTERP_LINEAR);
             ndspChnSetRate(0, rate);
             ndspChnSetFormat(0, NDSP_FORMAT_MONO_PCM16);
-            float mix[12] = {s_volume, s_volume};
-            ndspChnSetMix(0, mix);
+            spread(0, s_volume);
             memset(&s_wave, 0, sizeof(s_wave));
             s_wave.data_vaddr = s_pcm;
             s_wave.nsamples = pcm.size() / 2;
@@ -133,10 +141,7 @@ void setVolume(float v)
 {
     LightLock_Lock(&s_lock);
     s_volume = v;
-    if (s_out == Ndsp) {
-        float mix[12] = {v, v};
-        ndspChnSetMix(0, mix);
-    }
+    if (s_out == Ndsp) spread(0, v);
     LightLock_Unlock(&s_lock);
 }
 
@@ -144,11 +149,11 @@ void sound(Sound s)
 {
     if (playing()) return;
     // Fréquence et durée en ms. L'alarme laisse un long silence, pour entendre « Alexa, stop ».
-    static const struct { int f[4], ms[4]; } T[] = {{{660, 880}, {70, 70}}, {{880, 0, 880, 0}, {130, 80, 130, 1100}}, {{440, 330}, {110, 110}}};
+    const Tone& T = tone(s, s_ring);
     constexpr int RATE = 16000;
     std::string pcm;
     for (int k = 0; k < 4; k++) {
-        const int f = T[s].f[k], n = RATE * T[s].ms[k] / 1000;
+        const int f = T.f[k], n = RATE * T.ms[k] / 1000;
         for (int i = 0; i < n; i++) {
             float env = fminf(1, fminf(i / 80.0f, (n - i) / 400.0f));  // pas de claquement
             s16 v = f ? (s16)(sinf(6.2831853f * f * i / RATE) * env * (s == Alarm ? 14000 : 6000)) : 0;
@@ -175,8 +180,7 @@ bool ready() { return audio::s_out == audio::Ndsp; }
 
 static void applyVolume()
 {
-    float mix[12] = {s_vol, s_vol};
-    ndspChnSetMix(CHN, mix);
+    audio::spread(CHN, s_vol);
 }
 
 static bool setup(int rate, int ch)
@@ -185,7 +189,7 @@ static bool setup(int rate, int ch)
     if (!s_mem) return false;
     ndspChnWaveBufClear(CHN);
     svcSleepThread(10000000);
-    ndspSetOutputMode(NDSP_OUTPUT_STEREO);
+    audio::outputMode();
     ndspChnReset(CHN);
     ndspChnSetInterp(CHN, NDSP_INTERP_LINEAR);
     ndspChnSetRate(CHN, rate);
@@ -245,5 +249,13 @@ void audio::setMusicVolume(float v)
 {
     if (s_out != Ndsp || v == sink::s_vol) return;
     sink::s_vol = v;
+    sink::applyVolume();
+}
+void audio::setMode(int m)
+{
+    s_mode = m;
+    if (s_out != Ndsp) return;
+    outputMode();
+    spread(0, s_volume);
     sink::applyVolume();
 }

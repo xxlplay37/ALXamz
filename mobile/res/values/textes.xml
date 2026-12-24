@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="titre">Relie ton PC</string>
+    <string name="aide">Sur le PC : Réglages, active Télécommande, puis Relier un téléphone.</string>
+    <string name="chercher">Chercher le PC</string>
+    <string name="adresse">Taper l’adresse du PC</string>
+    <string name="ou">Elle est affichée sur le PC, dans « Relier un téléphone ».</string>
+    <string name="relier">Relier</string>
+    <string name="annuler">Annuler</string>
+    <string name="cherche">Recherche du PC sur le Wi-Fi…</string>
+    <string name="absent">PC introuvable.\n\n1. Sur le PC : Réglages, active Télécommande.\n2. Dans « Relier un téléphone », clique sur « Débloquer le pare-feu ».\n3. Mets le téléphone sur le même Wi-Fi (pas le réseau invité, ni un VPN).</string>
+    <string name="faux">Adresse incorrecte. Elle ressemble à 192.168.1.20.</string>
+    <string name="remplacer">Remplacer le PC déjà relié par celui-ci ?</string>
+    <string name="oui">Remplacer</string>
+    <string name="plusieurs">Quel PC ?</string>
+</resources>
