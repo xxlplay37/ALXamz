@@ -4,6 +4,7 @@
 #include "remote.h"
 #include "qrcodegen.h"
 #include "3ds.h"
+#include "audio.h"
 #include "gfx.h"
 #include "gfx_pc.h"
 #include "images.h"
@@ -1926,7 +1927,7 @@ static void settingsPage(const View& v, const Rect& r)
         segments(rx - sw, cy - 19, names, sel, [=](int i) { return [=](Action& a) { a.kind = k; a.arg = i + 1; if (demo) s_demo = s_now + 4000; }; });
     };
     flip("Voix d'Alexa", "Si tu la coupes, elle répond seulement par écrit", p.speech, Action::Speech);
-    group("SON", 5);
+    group("SON", 6 + p.speakers);
     auto level = [&](const char* name, const char* help, int id, int now, Action::Kind k) {
         const float sw = std::min(210.0f, w * 0.4f), cy = row(name, help, nullptr, sw + 60);
         const float q = slider(id, {rx - 60 - sw, cy - 14, sw, 28}, now / 100.0f, [=](float f, Action& a) { a.kind = k; a.arg = (int)(f * 100 + 0.5f); });
@@ -1934,7 +1935,15 @@ static void settingsPage(const View& v, const Rect& r)
     };
     level("Volume", "", 4, p.volume, Action::Volume);
     level("Volume de la musique", "Par rapport à la voix d'Alexa", 6, p.music, Action::MusicVolume);
-    choice("5.1 virtuel", "Pour la musique, au casque", {"Non", "Léger", "Moyen", "Fort"}, p.surround, Action::SoundMode, false);
+    choice("Sortie audio", "5.1 : pour six vraies enceintes", {"Stéréo", "5.1"}, p.speakers, Action::Speakers, false);
+    if (p.speakers) {
+        static const char* WHERE[] = {"Avant gauche", "Avant droite", "Centre", "Caisson de basses", "Arrière gauche", "Arrière droite"};
+        const int now = audio::testing(), has = audio::speakers();
+        const float bw = buttonW("Tester", 0), cy = row("Test des enceintes", now >= 0 ? WHERE[now] : has && has < 6 ? "Windows est en stéréo : Panneau Son, Configurer" : "Un son dans chacune, à tour de rôle", nullptr, bw + 10);
+        if (now >= 0) s_anim = true;
+        button({rx - bw, cy - 18, bw, 36}, "Tester", 0, Normal, [](Action&) { audio::testSpeakers(); });
+    }
+    choice("5.1 virtuel", p.speakers ? "Sans effet avec la sortie 5.1" : "Pour la musique, au casque", {"Non", "Léger", "Moyen", "Fort"}, p.surround, Action::SoundMode, false);
     choice("Sonnerie", "Pour les minuteurs et les alarmes", {"Classique", "Douce", "Carillon", "Insistante"}, p.ring, Action::Ring, false);
     flip("Petits sons", "", p.sounds, Action::Sounds);
     group("PERSONNALISATION", 9 + (v.extra.size() > 4 ? 1 : 0));

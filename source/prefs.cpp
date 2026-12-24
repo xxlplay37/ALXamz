@@ -17,6 +17,7 @@ static void each(P& p, F f)
     f("ecran_repos", p.dim, 3);
     f("sortie", p.output, 2);
     f("son51", p.surround, 3);
+    f("enceintes51", p.speakers, 1);
     f("voix_alexa", p.speech, 1);
     f("sonnerie", p.ring, 3);
     f("musique", p.music, 100);

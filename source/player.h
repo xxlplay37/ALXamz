@@ -39,6 +39,7 @@ bool poll(Event& e);
 
 // Sortie du son : audio.cpp sur 3DS, un compteur dans les tests.
 namespace sink {
+int channels();  // voies de la sortie : 2, ou 6 sur PC avec de vraies enceintes 5.1
 bool ready();                                           // false : pas de sortie possible
 bool write(const short* pcm, int frames, int rate, int channels);  // false : plein, réessayer plus tard
 int bufferedMs();

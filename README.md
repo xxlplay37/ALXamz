@@ -66,7 +66,7 @@
 | Interface en 5 langues | ✅ | ✅ |
 | Volume de la musique séparé, choix de la sonnerie, voix d'Alexa désactivable | ✅ | ✅ |
 | Relief 3D, son surround, grands caractères | ✅ | |
-| 5.1 virtuel au casque, plein écran | | ✅ |
+| Enceintes 5.1 (avec test), 5.1 virtuel au casque, plein écran | | ✅ |
 | Page Météo complète : courbe sur 24 h, semaine | | ✅ |
 | Recherche parmi des milliers de radios | | ✅ |
 | **Ctrl + Alt + Espace** pour parler depuis n'importe quel programme | | ✅ |

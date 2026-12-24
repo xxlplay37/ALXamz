@@ -24,6 +24,7 @@ void joinThread(Thread* t) { t->t.join(); delete t; }
 static double energy; static long long frames; static int rate_, ch_; static long long t0;
 namespace sink {   // sortie simulée : 700 ms de tampon, vidé en temps réel
 bool ready() { return true; }
+int channels() { return 2; }
 int bufferedMs() { if (!rate_) return 0; long long b = frames * 1000 / rate_ - (platform::nowMs() - t0); return b < 0 ? 0 : b; }
 bool write(const short* p, int n, int rate, int ch) { if (!rate_) { t0 = platform::nowMs(); rate_ = rate; ch_ = ch; } if (bufferedMs() > 700) return false; for (int i = 0; i < n * ch; i++) energy += (double)p[i] * p[i]; frames += n; return true; }
 void pause(bool) {} void reset() { frames = 0; rate_ = 0; energy = 0; }

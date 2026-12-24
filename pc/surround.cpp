@@ -44,3 +44,21 @@ void Surround::run(float* x, int frames)
         memset(low_, 0, sizeof(low_));
     }
 }
+
+void Upmix::run(const float* x, float* o, int frames)
+{
+    for (int i = 0; i < frames; i++, o += 6) {
+        const float L = x[i * 2], R = x[i * 2 + 1], M = (L + R) * 0.5f, S = (L - R) * 0.5f;
+        auto lp = [&](int k, float in, float a) { return low_[k] += (in - low_[k]) * a; };
+        o[0] = 0.85f * (L - 0.3f * M);
+        o[1] = 0.85f * (R - 0.3f * M);
+        o[2] = 0.6f * M;                                                // voix et solistes
+        o[3] = 0.7f * lp(0, lp(1, M, 0.0155f), 0.0155f);                // sous 120 Hz
+        // Arrière : l'ambiance (ce qui diffère entre gauche et droite), un peu en retard pour que l'avant reste devant
+        l_[at_] = 0.6f * S + 0.2f * L;
+        r_[at_] = -0.6f * S + 0.2f * R;
+        o[4] = lp(2, l_[(at_ - 576) & (N - 1)], 0.62f);
+        o[5] = lp(3, r_[(at_ - 720) & (N - 1)], 0.62f);
+        at_ = (at_ + 1) & (N - 1);
+    }
+}

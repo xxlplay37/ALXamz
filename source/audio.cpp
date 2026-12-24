@@ -177,6 +177,7 @@ static int s_cur = 0, s_fill = 0, s_rate = 0, s_ch = 0;
 static float s_vol = 0.8f;
 
 bool ready() { return audio::s_out == audio::Ndsp; }
+int channels() { return 2; }
 
 static void applyVolume()
 {

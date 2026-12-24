@@ -482,7 +482,7 @@ static int decode(Deck& d)
         if (d.codec == Deck::Mp3) mp3dec_init(&d.mp3);
         else {
             d.aac = aacDecoder_Open(TT_MP4_ADTS, 1);
-            aacDecoder_SetParam(d.aac, AAC_PCM_MAX_OUTPUT_CHANNELS, 2);
+            aacDecoder_SetParam(d.aac, AAC_PCM_MAX_OUTPUT_CHANNELS, sink::channels());  // en 5.1, l'AAC garde ses six voies
         }
         LOG("lecteur: codec %s", d.codec == Deck::Mp3 ? "mp3" : "aac");
         p = (const unsigned char*)d.in.data() + d.at;

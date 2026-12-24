@@ -12,3 +12,13 @@ private:
     int at_ = 0, level_ = 0;
     float mix_ = 0;                        // fondu entre stéréo et 5.1, sans claquement
 };
+
+// 5.1 réel : répartit une musique stéréo sur six vraies enceintes. Ordre : avant gauche, avant droite, centre, basses, arrière gauche, arrière droite.
+class Upmix {
+public:
+    void run(const float* lr, float* six, int frames);
+private:
+    enum { N = 1024 };
+    float l_[N] = {0}, r_[N] = {0}, low_[4] = {0};
+    int at_ = 0;
+};

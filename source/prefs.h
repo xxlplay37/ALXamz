@@ -15,6 +15,7 @@ struct Prefs {
     int dim = 0;        // éteint les écrans au repos : 0 jamais, 1 après 45 s, 2 après 2 min, 3 après 5 min
     int output = 0;     // son de la 3DS : 0 stéréo, 1 surround, 2 mono
     int surround = 0;   // 5.1 virtuel du PC : 0 non, 1 léger, 2 moyen, 3 fort
+    int speakers = 0;   // PC : 1 si de vraies enceintes 5.1 sont branchées
     int speech = 1;     // voix d'Alexa ; 0 : réponses écrites seulement
     int ring = 0;       // sonnerie des minuteurs, 0 à 3
     int music = 100;    // volume de la musique par rapport au reste, 10 à 100

@@ -1517,6 +1517,9 @@ void applySound(const Prefs& p)
     s_mute = !p.speech;
     audio::setRing(p.ring);
     audio::setMode(IS_PC ? p.surround : p.output);
+#ifdef PC_APP
+    audio::setSpeakers(p.speakers);
+#endif
 }
 void readClock(View& v)
 {
@@ -2822,6 +2825,7 @@ int main()
             m = a.arg ? a.arg - 1 : (m + 1) % (IS_PC ? 4 : 3);
             break;
         }
+        case A::Speakers: prefs.speakers = a.arg ? a.arg - 1 : !prefs.speakers; break;
         case A::Speech:
             prefs.speech ^= 1;
             if (!prefs.speech && audio::speaking()) audio::stop();
@@ -2840,7 +2844,7 @@ int main()
         }
         default: changed = false;
         }
-        if (a.kind == A::SoundMode || a.kind == A::Speech || a.kind == A::Ring) applySound(prefs);
+        if (a.kind == A::SoundMode || a.kind == A::Speakers || a.kind == A::Speech || a.kind == A::Ring) applySound(prefs);
         if (a.kind == A::Ring && ringing.empty() && !audio::speaking()) {  // aperçu
             audio::stop();
             audio::sound(audio::Alarm);
