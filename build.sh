@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Compile Alexa 3DS -> out/alexa3ds.3dsx + out/alexa3ds.cia   (./build.sh clean : tout effacer)
+# Compile ALXamz -> out/ALXamz.3dsx + out/ALXamz.cia   (./build.sh clean : tout effacer)
 # Utilise les outils du cache commun et compile hors de /mnt/c (make ne gère pas les espaces).
 set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
@@ -23,11 +23,11 @@ cp -rp "$HERE/source" "$HERE/romfs" "$HERE/Makefile" "$WORK/"
 cp "$HERE/assets/icon.png" "$WORK/icon.png"
 rm -f "$WORK/build/main.o"
 "$ROOT/usr/bin/make" -C "$WORK" -j"$(nproc)"
-cp "$WORK/alexa3ds.3dsx" "$HERE/out/"
+cp "$WORK/ALXamz.3dsx" "$HERE/out/"
 cd "$WORK"
 "$TOOLS/bannertool" makebanner -i "$HERE/assets/banner.png" -a "$HERE/assets/banner.wav" -o banner.bnr >/dev/null
-"$TOOLS/bannertool" makesmdh -s "Alexa 3DS" -l "Client Alexa non officiel" -p "ALXamz" -i "$HERE/assets/icon.png" -o icon.smdh >/dev/null
-"$TOOLS/makerom" -f cia -o alexa3ds.cia -elf alexa3ds.elf -rsf "$HERE/app.rsf" -target t -exefslogo -icon icon.smdh -banner banner.bnr \
-    -DAPP_TITLE="Alexa 3DS" -DAPP_PRODUCT_CODE=CTR-P-ALX3 -DAPP_UNIQUE_ID=0xF7A3E -DAPP_ROMFS=romfs
-cp alexa3ds.cia "$HERE/out/"
-echo "OK : out/alexa3ds.cia et .3dsx"
+"$TOOLS/bannertool" makesmdh -s "ALXamz" -l "Assistant vocal non officiel" -p "ALXamz" -i "$HERE/assets/icon.png" -o icon.smdh >/dev/null
+"$TOOLS/makerom" -f cia -o ALXamz.cia -elf ALXamz.elf -rsf "$HERE/app.rsf" -target t -exefslogo -icon icon.smdh -banner banner.bnr \
+    -DAPP_TITLE="ALXamz" -DAPP_PRODUCT_CODE=CTR-P-ALX3 -DAPP_UNIQUE_ID=0xF7A3E -DAPP_ROMFS=romfs
+cp ALXamz.cia "$HERE/out/"
+echo "OK : out/ALXamz.cia et .3dsx"

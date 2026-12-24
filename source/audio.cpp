@@ -143,12 +143,12 @@ void setVolume(float v)
 void sound(Sound s)
 {
     if (playing()) return;
-    static const struct { int notes[4]; int ms; } T[] = {{{660, 880}, 70}, {{880, 0, 880, 0}, 160}, {{440, 330}, 110}};
+    // Fréquence et durée en ms. L'alarme laisse un long silence, pour entendre « Alexa, stop ».
+    static const struct { int f[4], ms[4]; } T[] = {{{660, 880}, {70, 70}}, {{880, 0, 880, 0}, {130, 80, 130, 1100}}, {{440, 330}, {110, 110}}};
     constexpr int RATE = 16000;
     std::string pcm;
-    for (int f : T[s].notes) {
-        if (!f && s != Alarm) break;
-        int n = RATE * T[s].ms / 1000;
+    for (int k = 0; k < 4; k++) {
+        const int f = T[s].f[k], n = RATE * T[s].ms[k] / 1000;
         for (int i = 0; i < n; i++) {
             float env = fminf(1, fminf(i / 80.0f, (n - i) / 400.0f));  // pas de claquement
             s16 v = f ? (s16)(sinf(6.2831853f * f * i / RATE) * env * (s == Alarm ? 14000 : 6000)) : 0;
@@ -156,7 +156,10 @@ void sound(Sound s)
         }
     }
     s_voice = false;
+    const float user = s_volume;
+    if (s == Alarm) setVolume(fmaxf(user, 0.35f));  // une alarme reste audible même si le volume est à zéro
     output(pcm, RATE);
+    if (s == Alarm) s_volume = user;                // le son en cours garde son volume
 }
 } // namespace audio
 

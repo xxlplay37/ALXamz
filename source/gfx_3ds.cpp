@@ -39,9 +39,8 @@ Color mix(Color a, Color b, float t)
 
 static inline void poke(C3D_Tex& t, int x, int y, u32 v)
 {
-    u32 m = 0;  // ordre de Morton dans chaque carré de 8x8
-    for (int b = 0; b < 3; b++) m |= (x >> b & 1) << (2 * b) | (y >> b & 1) << (2 * b + 1);
-    ((u32*)t.data)[((y >> 3) * (t.width >> 3) + (x >> 3)) * 64 + m] = v;
+    static const u8 M[8] = {0, 1, 4, 5, 16, 17, 20, 21};  // ordre de Morton dans chaque carré de 8x8
+    ((u32*)t.data)[((y >> 3) * (t.width >> 3) + (x >> 3)) * 64 + (M[x & 7] | M[y & 7] << 1)] = v;
 }
 
 static void paintDisc(C3D_Tex& t, int ox, int oy, int d)
@@ -263,9 +262,10 @@ void icon(int code, float cx, float cy, int size, Color c)
     C2D_DrawText(&t, C2D_WithColor, snap(cx - size / 2.0f), snap(cy - size / 2.0f), 0, s_icoScale[i], s_icoScale[i], c);
 }
 
+int density() { return 1; }
 int makeImage(const Picture& p)
 {
-    if (p.w < 1 || p.h < 1 || p.w > 256 || p.h > 256) return 0;
+    if (p.w < 1 || p.h < 1 || p.w > 512 || p.h > 256) return 0;
     int tw = 8, th = 8;
     while (tw < p.w) tw *= 2;
     while (th < p.h) th *= 2;

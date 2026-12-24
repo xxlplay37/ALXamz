@@ -6,7 +6,7 @@ bool init();
 void shutdown();
 void configure(bool wake, float threshold);
 void mute(bool on);              // ignore le mot magique (Alexa parle, page de liaison...)
-bool begin(bool preroll);
+bool begin(bool preroll, int patience = 5);
 void finish();
 void cancel();
 Ear::Event poll();               // dernier événement, une seule fois

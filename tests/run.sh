@@ -7,7 +7,7 @@ trap 'kill $M $P 2>/dev/null; rm -rf "$T"' EXIT; M=; P=
 mkdir "$T/bin"; for x in as ld; do printf '#!/bin/sh\nexec "%s" "$@"\n' "$R/usr/bin/x86_64-linux-gnu-$x" > "$T/bin/$x"; done; chmod +x "$T/bin/"*
 mkdir "$T/inc"; cp -r "$R"/opt/devkitpro/portlibs/3ds/include/{curl,jansson.h,jansson_config.h} "$T/inc/"
 LD_LIBRARY_PATH="$L" "$R/usr/bin/x86_64-linux-gnu-g++-12" --sysroot="$R" -B"$T/bin" -std=gnu++17 -Wall -Wextra -g -DHOST_TEST -DDATA_DIR="\"$T/data\"" \
-    -O1 -I"$T/inc" -I../source -I../source/micro test_main.cpp ../source/{amazon,avs,ear,wakeword,net,util,log,weblink}.cpp ../source/micro/*.cpp -l:libcurl.so.4 -l:libjansson.so.4 -Wl,--allow-shlib-undefined -o "$T/test" || exit 1
+    -O1 -I"$T/inc" -I../source -I../source/micro test_main.cpp ../source/{amazon,avs,smart,recipe,feeds,lang,sync,music,ear,wakeword,net,util,log,weblink}.cpp ../source/micro/*.cpp -l:libcurl.so.4 -l:libjansson.so.4 -lpthread -Wl,--allow-shlib-undefined -o "$T/test" || exit 1
 CHALLENGE_FILE="$T/challenge" perl mock_amazon.pl > "$T/mock.log" 2>&1 & M=$!
 LD_LIBRARY_PATH="$L" "$T/test" & P=$!
 W=http://127.0.0.1:8080; sleep 1

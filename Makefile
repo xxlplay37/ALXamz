@@ -31,7 +31,7 @@ include $(DEVKITARM)/3ds_rules
 #     - icon.png
 #     - <libctru folder>/default_icon.png
 #---------------------------------------------------------------------------------
-TARGET		:=	alexa3ds
+TARGET		:=	ALXamz
 BUILD		:=	build
 SOURCES		:=	source source/micro
 DATA		:=	data
@@ -40,8 +40,8 @@ GRAPHICS	:=	gfx
 #GFXBUILD	:=	$(BUILD)
 ROMFS		:=	romfs
 GFXBUILD	:=	$(ROMFS)/gfx
-APP_TITLE	:=	Alexa 3DS
-APP_DESCRIPTION	:=	Client Alexa non officiel
+APP_TITLE	:=	ALXamz
+APP_DESCRIPTION	:=	Assistant vocal non officiel
 APP_AUTHOR	:=	ALXamz
 BUILD_STAMP	:=	$(shell date +%Y-%m-%d_%H:%M)
 

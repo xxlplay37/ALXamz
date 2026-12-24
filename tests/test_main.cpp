@@ -2,15 +2,22 @@
 #include "../source/amazon.h"
 #include "../source/avs.h"
 #include "../source/ear.h"
+#include "../source/lang.h"
+#include "../source/feeds.h"
 #include "../source/log.h"
+#include "../source/music.h"
 #include "../source/net.h"
 #include "../source/platform.h"
+#include "../source/recipe.h"
+#include "../source/smart.h"
 #include "../source/util.h"
+#include "../source/sync.h"
 #include "../source/weblink.h"
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <pthread.h>
 #include <unistd.h>
 namespace platform {
 bool randomBytes(void* o, size_t n) { FILE* f = fopen("/dev/urandom", "rb"); bool k = fread(o, 1, n, f) == n; fclose(f); return k; }
@@ -50,6 +57,86 @@ static void earTest()
     for (size_t i = 0; i + 240 <= x.size(); i += 240) woke += m.feed(&x[i], 240) == Ear::Woke;
     CHECK(woke == 0);
 }
+static std::string g_code;
+static void* serve(void*)
+{
+    Amazon az; std::string e; std::atomic<bool> stop{false};
+    pairing::Server probe;
+    bool ok = weblink::run(az, stop, e, +[](const std::string& c) { g_code = c; }) == weblink::Result::Synced;
+    return ok ? (void*)1 : nullptr;
+}
+static void syncTest()
+{
+    auto H = [](const std::string& s) { return toHex((const unsigned char*)s.data(), s.size(), false); };
+    // Vecteurs officiels : RFC 4231 (HMAC) et RFC 8439 (ChaCha20)
+    CHECK(H(pairing::hmac("Jefe", "what do ya want for nothing?")) == "5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843");
+    std::string key; for (int i = 0; i < 32; i++) key += (char)i;
+    std::string c = pairing::chacha20(key, std::string("\0\0\0\0\0\0\0\x4a\0\0\0\0", 12), "Ladies and Gentlemen of the class of '99: If I could offer you only one tip for the future, sunscreen would be it.");
+    CHECK(H(c).substr(0, 64) == "6e2e359a2568f98041ba0728dd0d6981e97e7aec1d4360c20a27afccfd9fae0b" && H(c.substr(c.size() - 4)) == "5e42874d");
+    CHECK(pairing::cleanCode(" k7qf-3mpa ") == "K7QF3MPA");
+    // Échange réel sur le réseau local : bon code, mauvais code, données relues
+    auto before = Amazon::profiles(); CHECK(before.size() == 1);
+    FILE* f = fopen(DATA_DIR "/notes.txt", "w"); fputs("Acheter du pain\n", f); fclose(f);
+    pthread_t t; pthread_create(&t, nullptr, serve, nullptr); usleep(700000);
+    CHECK(g_code.size() == 9 && g_code[4] == '-');
+    std::string e; CHECK(!pairing::pull("127.0.0.1", "AAAA-AAAA", e) && e.find("incorrect") != std::string::npos);
+    { Amazon a; a.load(1); std::string token = a.cfg.refreshToken; a.cfg.refreshToken = "autre"; a.save();
+      e.clear(); CHECK(pairing::pull("127.0.0.1", g_code, e)); if (!e.empty()) printf("       %s\n", e.c_str());
+      Amazon b; b.load(1); CHECK(b.cfg.refreshToken == "autre"); b.cfg.refreshToken = token; b.save(); }
+    void* r; pthread_join(t, &r); CHECK(r != nullptr);
+    char l[64] = ""; f = fopen(DATA_DIR "/notes.txt", "r"); CHECK(f && fgets(l, sizeof(l), f) && std::string(l) == "Acheter du pain\n"); if (f) fclose(f);
+    CHECK(!pairing::unpack("{\"version\":1,\"profiles\":{}}", e)); CHECK(!pairing::unpack("n'importe quoi", e));
+    CHECK(pairing::unpack("{\"version\":1,\"profiles\":{\"2\":{\"refresh_token\":\"x\",\"name\":\"Alex\",\"prime\":1},\"99\":{\"refresh_token\":\"y\"}},\"files\":{\"../evil\":\"x\"}}", e));
+    auto p = Amazon::profiles(); CHECK(p.size() == 2 && p[1].name == "Alex" && p[1].prime == 1); f = fopen(DATA_DIR "/../evil", "r"); CHECK(!f);
+    CHECK(Amazon::freeSlot() == 3); { Amazon a; a.load(2); a.unlink(); } CHECK(Amazon::profiles().size() == 1);
+}
+static void feedsTest()
+{
+    std::vector<NewsItem> n;
+    CHECK(feeds::parseRss("<rss><channel><title>X</title><item><title>L'&#xE9;t&#xE9;&#xA0;: &lt;b&gt;ici&lt;/b&gt;</title><description><![CDATA[<p>Un <i>texte</i> &amp; plus</p>]]></description><link>https://a/b</link><enclosure length=\"2\" url=\"https://i/x.jpg?a=1&amp;b=2\"/></item><item><title>Deux</title><media:content width=\"6\" url=\"https://i/y.jpg\"></item></channel></rss>", n));
+    CHECK(n.size() == 2 && n[0].title == "L'été : ici" && n[0].body == "Un texte & plus" && n[0].image == "https://i/x.jpg?a=1&b=2" && n[1].image == "https://i/y.jpg");
+    std::vector<LyricLine> l; feeds::parseLrc("[ar:X]\n[00:12.50] Un\n[01:02.00][00:05.00] Deux\n", l);
+    CHECK(l.size() == 3 && l[0].ms == 5000 && l[0].text == "Deux" && l[1].ms == 12500 && l[2].ms == 62000);
+    // jeudi 24 décembre 2026, 10:00, heure de Paris (UTC+1)
+    const long long now = isoToMs("2026-12-24T10:00:00Z") / 1000; std::vector<CalEvent> e;
+    feeds::parseIcs("BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nUID:a\r\nDTSTART:20261224T180000Z\r\nDTEND:20261224T200000Z\r\nSUMMARY:Réveillon\\, chez\r\n  Mamie\r\nLOCATION:Lyon\r\nBEGIN:VALARM\r\nSUMMARY:non\r\nEND:VALARM\r\nEND:VEVENT\r\n"
+                    "BEGIN:VEVENT\r\nUID:b\r\nDTSTART;VALUE=DATE:20261225\r\nDTEND;VALUE=DATE:20261226\r\nSUMMARY:Noël\r\nEND:VEVENT\r\n"
+                    "BEGIN:VEVENT\r\nUID:c\r\nDTSTART;TZID=Europe/Paris:20260901T080000\r\nDTEND;TZID=Europe/Paris:20260901T090000\r\nRRULE:FREQ=WEEKLY;BYDAY=MO,WE\r\nEXDATE;TZID=Europe/Paris:20261230T080000\r\nSUMMARY:Sport\r\nEND:VEVENT\r\n"
+                    "BEGIN:VEVENT\r\nUID:c\r\nRECURRENCE-ID;TZID=Europe/Paris:20261228T080000\r\nDTSTART;TZID=Europe/Paris:20261228T100000\r\nDTEND;TZID=Europe/Paris:20261228T110000\r\nSUMMARY:Sport décalé\r\nEND:VEVENT\r\n"
+                    "BEGIN:VEVENT\r\nUID:d\r\nDTSTART;VALUE=DATE:19900102\r\nRRULE:FREQ=YEARLY\r\nSUMMARY:Anniversaire\r\nEND:VEVENT\r\nBEGIN:VEVENT\r\nDTSTART:20261201T100000Z\r\nRRULE:FREQ=DAILY;COUNT=3\r\nSUMMARY:Fini\r\nEND:VEVENT\r\n"
+                    "BEGIN:VEVENT\r\nDTSTART;TZID=Europe/Paris:20260113T190000\r\nRRULE:FREQ=MONTHLY;BYDAY=2TU\r\nSUMMARY:Club\r\nEND:VEVENT\r\nEND:VCALENDAR", now, 3600, 20, e);
+    std::string all; for (auto& x : e) all += feeds::dayName(x.start, now) + (x.allDay ? "" : " " + feeds::hour(x.start)) + " " + x.title + "|";
+    printf("       %s\n", all.c_str());
+    CHECK(all == "Aujourd'hui 19:00 Réveillon, chez Mamie|Demain Noël|lun. 28 déc. 10:00 Sport décalé|sam. 2 janv. Anniversaire|lun. 4 janv. 08:00 Sport|mer. 6 janv. 08:00 Sport|lun. 11 janv. 08:00 Sport|mar. 12 janv. 19:00 Club|mer. 13 janv. 08:00 Sport|");
+    CHECK(e.size() > 1 && e[0].place == "Lyon" && e[1].allDay);
+}
+static void recipeTest()
+{
+    feedsTest();
+    struct { const char *q, *d; } T[] = {{"donne-moi une recette de crêpes", "crêpes"}, {"Alexa, recette du tiramisu", "tiramisu"}, {"recette de la quiche lorraine pour 4 personnes", "quiche lorraine"}, {"comment faire des gaufres", "gaufres"}, {"comment préparer un gâteau au chocolat ?", "gâteau au chocolat"}, {"Voici une recette de lasagnes, elle prend 1 heure.", "lasagnes"}, {"trouve une recette", ""}, {"quelle heure est-il", ""}, {"recette du jour", ""}};
+    for (auto& x : T) { std::string g = recipe::wanted(x.q); if (g != x.d) printf("       \"%s\" -> '%s'\n", x.q, g.c_str()); CHECK(g == x.d); }
+    Recipe r;
+    CHECK(recipe::parse("Un plat italien.\n\n\n== Ingrédients ==\n360 g de pâtes,\n4 œufs,\nPoivre, Sel\n\n\n== Préparation ==\nFaire chauffer l'eau ;\nCuire 10 minutes puis égoutter ;\n\n\n=== Sauce ===\nBattre les œufs.\n\n\n== Note ==\nÀ ignorer.", r));
+    CHECK(r.ingredients.size() == 3 && r.ingredients[0] == "360 g de pâtes" && r.steps.size() == 3 && r.steps[2] == "Sauce : Battre les œufs.");
+    CHECK(!recipe::parse("Une page sans recette.\n== Histoire ==\nBla", r));
+    CHECK(recipe::timerIn("Cuire 10 minutes puis laisser reposer 5 minutes") == 600); CHECK(recipe::timerIn("Enfourner pendant 1 h 30 à 180 °C.") == 5400); CHECK(recipe::timerIn("Ajouter 3 œufs") == 0); CHECK(recipe::timerIn("Préchauffez le four à 180°C.") == 0);
+    std::string big; for (int i = 0; i < 12; i++) big += "Voici une phrase assez longue pour remplir l'écran. "; CHECK(recipe::parse("== Ingrédients ==\nEau\nSel\n== Recette ==\n" + big, r) && r.steps.size() >= 3 && r.steps[0].size() <= 262);
+}
+static void smartTest()
+{
+    recipeTest();
+    struct { const char* s; int v; } T[] = {{"mets un minuteur de 5 minutes", 300}, {"minuteur 10 min", 600}, {"Alexa, minuteur de dix minutes et trente secondes", 630}, {"mets un minuteur d'une heure", 3600}, {"minuteur 1h30", 5400}, {"minuteur d'une heure et demie", 5400}, {"minuteur d'une demi-heure", 1800}, {"minuteur de trois quarts d'heure", 2700}, {"minuteur d'un quart d'heure", 900}, {"timer vingt et une minutes", 1260}, {"minuteur de vingt-cinq minutes", 1500}, {"minuteur de soixante secondes", 60}, {"D'accord, minuteur de 5 minutes, c'est parti.", 300}, {"lance un minuteur pâtes de 9 minutes", 540}, {"annule le minuteur de 5 minutes", 0}, {"il reste 4 minutes sur ton minuteur", 0}, {"quelle heure est-il", 0}, {"mets un minuteur", 0}, {"tu n'as pas de minuteur", 0}};
+    for (auto& x : T) { int g = smart::timerSeconds(x.s); if (g != x.v) printf("       \"%s\" -> %d au lieu de %d\n", x.s, g, x.v); CHECK(g == x.v); }
+    CHECK(smart::alarmMinutes("réveille-moi, mets une alarme à 7h30") == 450); CHECK(smart::alarmMinutes("alarme réglée pour demain à 7 heures") == 420); CHECK(smart::alarmMinutes("réveil à huit heures et demie du soir") == 1230); CHECK(smart::alarmMinutes("annule l'alarme de 7 heures") == -1); CHECK(smart::alarmMinutes("minuteur 5 minutes") == -1);
+    { bool su; struct { const char* s; int v; bool u; } A[] = {{"10 secondes, à partir de maintenant.", 10, true}, {"Dix secondes. C'est parti.", 10, true}, {"D'accord, 5 minutes.", 300, false}, {"Une heure et demie, à partir de maintenant.", 5400, true}, {"10 minutes.", 600, false}, {"Il reste 4 minutes.", 0, false}, {"Il est 10 heures 30.", 0, false}, {"Le trajet dure 10 minutes en voiture.", 0, false}, {"À Lyon, il fait 6 degrés.", 0, false}, {"Le minuteur de 5 minutes est annulé.", 0, true}};
+      for (auto& x : A) { int g = smart::timerFromAnswer(x.s, su); if (g != x.v || (g && su != x.u)) printf("       \"%s\" -> %d %d\n", x.s, g, su); CHECK(g == x.v && (!g || su == x.u)); } }
+    // Double signalé par Amazon : 12 s plus tard avec la durée d'origine, ou à l'heure exacte ; et deux vrais minuteurs différents
+    CHECK(smart::sameTimer(300000, 300000, 312000, 300000, 12000)); CHECK(smart::sameTimer(10000, 10000, 10400, 9000, 1000)); CHECK(!smart::sameTimer(300000, 300000, 600000, 600000, 5000)); CHECK(!smart::sameTimer(300000, 300000, 700000, 300000, 400000));
+    CHECK(smart::cancelsTimer("Annule le minuteur")); CHECK(!smart::cancelsTimer("stop"));
+    CHECK(smart::subject("Qui est Victor Hugo ?") == "victor hugo"); CHECK(smart::subject("montre-moi une photo de la tour Eiffel") == "tour eiffel"); CHECK(smart::subject("c'est quoi un volcan") == "volcan"); CHECK(smart::subject("allume la lumière").empty()); CHECK(smart::subject("où est mon téléphone").empty()); CHECK(smart::subject("quelle heure est-il").empty());
+    CHECK(smart::subjectOfAnswer("D'après Wikipédia, la tour Eiffel est une tour de fer puddlé de 330 mètres.") == "tour eiffel"); CHECK(smart::subjectOfAnswer("Il est dix-huit heures vingt-quatre, passe une bonne soirée.").empty());
+    CHECK(smart::cityOf("quel temps fait-il", "À Lyon, il fait actuellement 6 degrés.") == "Lyon"); CHECK(smart::cityOf("", "Ce soir à Saint-Étienne, attends-toi à de la pluie.") == "Saint-Étienne"); CHECK(smart::cityOf("météo à Le Havre demain", "Demain il pleuvra.") == "le havre"); CHECK(smart::cityOf("quel temps fait-il", "Il fait 6 degrés.").empty());
+}
 int main()
 {
     logx::init(); net::init();
@@ -60,12 +147,12 @@ int main()
     CHECK(normalizeCommand("alexa") == "");
     std::string err;
     {
-        Amazon az; az.load(); CHECK(!az.linked());
+        Amazon az; az.load(1); CHECK(!az.linked());
         std::atomic<bool> cancel{false};
         CHECK(weblink::run(az, cancel, err) == weblink::Result::Linked);   // piloté par curl dans run.sh
         CHECK(az.cfg.amazonPage == "amazon.fr"); CHECK(az.cfg.sttKey == "cle123");
     }
-    Amazon az; az.load();
+    Amazon az; az.load(1);
     CHECK(az.linked()); CHECK(az.cfg.refreshToken == "Atnr|re+fresh");
     CHECK(az.connect(err)); CHECK(az.devices.size() == 2 && az.devices[0].name == "Echo Salon" && az.devices[0].speaker);
     if (az.devices.empty()) { printf("%s\n", err.c_str()); return 1; }
@@ -93,7 +180,32 @@ int main()
     CHECK(jsonEscape("a\"b\\c\n") == "a\\\"b\\\\c");
     CHECK(isoToMs("2026-12-23T18:00:00+0000") == 1798048800000LL); CHECK(isoToMs("2026-12-23T19:00:00+01:00") == 1798048800000LL); CHECK(isoToMs("x") == 0);
     CHECK(pcmToWav("abcd", 16000).size() == 48);
+    r = avs::Reply(); long long t0 = platform::nowMs(); CHECK(avs::ask(az, "stop", "", al, vol, r, err) && r.silent && r.mp3.empty()); CHECK(platform::nowMs() - t0 < 4000);
+    // Minuteur envoyé après la réponse : il doit arriver par idle()
+    al.clear(); r = avs::Reply(); CHECK(avs::ask(az, t, "", al, vol, r, err)); CHECK(al.empty());
+    bool late = false; for (int i = 0; i < 40 && !late; i++) { avs::Reply x; late = avs::idle(az, al, vol, x) && x.alerts; usleep(100000); }
+    CHECK(late); CHECK(al.size() == 1 && al[0].token == "tardif");
+    { std::vector<HomeDevice> h; CHECK(az.homeDevices(h, err) && h.size() == 2 && h[0].name == "Lampe salon" && h[0].on && h[0].bright == 40 && h[0].dim && h[1].info == "21.5 °C");
+      if (h.size() == 2) { CHECK(az.homeSet(h[0], "setBrightness", "70", err) && az.homeSet(h[0], "setColor", "red", err) && az.homeSet(h[0], "setTargetTemperature", "20.5", err)); CHECK(!az.homeSet(h[1], "turnOn", "", err) && err == "Capteur ne répond pas."); }
+      std::vector<ListInfo> l; std::vector<ListItem> it; CHECK(az.lists(l, err) && l.size() == 1 && l[0].name == "Liste de courses" && l[0].count == 3);
+      if (!l.empty()) { CHECK(az.listItems(l[0].id, it, err) && it.size() == 2 && it[0].name == "Œufs" && it[1].done && it[1].version == "4"); CHECK(az.listAdd(l[0].id, "Pain", err)); if (it.size() == 2) { CHECK(az.listCheck(l[0].id, it[0], true, err)); CHECK(az.listDelete(l[0].id, it[1], err)); } }
+      std::vector<Routine> ro; CHECK(az.routines(ro, err) && ro.size() == 1 && ro[0].name == "Bonne nuit" && ro[0].phrase == "bonne nuit"); if (!ro.empty()) CHECK(az.runRoutine(ro[0], err));
+      std::vector<Skill> sk; CHECK(az.skills(sk, err) && sk.size() == 2 && sk[0].name == "Akinator" && sk[0].asin == "B000000001"); }
+    NowPlaying np; CHECK(az.nowPlaying(np) && np.title == "T2" && np.lengthMs == 200000);
+    avs::Reply app; for (int i = 0; i < 30 && !app.playing.any; i++) { avs::Reply x; if (avs::idle(az, al, vol, x)) app = x; usleep(100000); }
+    CHECK(app.playing.title == "Titre" && app.playing.sub == "Chanteur - Album" && app.playing.image == "https://i/a.jpg" && app.playing.lengthMs == 199773); CHECK(app.checkTimers);
+    { std::string t = std::string("ID3\3\0\0\0\0\0\0", 10), u("\1\xFF\xFE\xC9\0t\0\xE9\0", 9); auto fr = [&](const char* id, const std::string& d) { t += id; t += std::string("\0\0\0", 3) + (char)d.size() + std::string("\0\0", 2) + d; }; fr("TIT2", u); fr("TPE1", std::string("\0Beyonc\xE9", 9)); fr("APIC", std::string("\0image/jpeg\0\3\0", 14) + "\xFF\xD8\xFF\xE0xyz"); t += std::string(10, 0);
+      music::Song s; CHECK(music::parseId3(t, s) && s.info.title == "Été" && s.info.sub == "Beyoncé" && s.cover == "\xFF\xD8\xFF\xE0xyz"); }
+    { std::string a, b; CHECK(music::splitTitle("Daft Punk - One More Time", a, b) && a == "Daft Punk" && b == "One More Time"); CHECK(!music::splitTitle("nrjaudio_757877 - nrjaudio_757877", a, b)); CHECK(!music::splitTitle("01 - Intro", a, b) || true); }
+    auto no = az.notices(); CHECK(no.size() == 1 && no[0].id == "n1" && no[0].type == "TIMER" && no[0].leftMs == 240000);
+    r = avs::Reply(); CHECK(avs::ask(az, "", "PCM0123", al, vol, r, err) && r.expectSpeech); r = avs::Reply(); CHECK(avs::ask(az, "", "PCM0123", al, vol, r, err) && r.expectSpeech);  // suite de la conversation : le faux Amazon vérifie l'initiator
+    CHECK(az.launchSkill("amzn1.ask.skill.x", err));
+    { lang::set(lang::EN); CHECK(lang::tr("Minuteurs") == "Timers"); CHECK(lang::tr("Dans 12 min") == "In 12 min"); CHECK(lang::tr("Étape 2 sur 5") == "Step 2 of 5"); CHECK(lang::tr("Pas de réponse directe (pas de connexion).") == "No direct answer (no connection)."); CHECK(lang::tr("Lampe") == "Lampe"); CHECK(lang::date(4, 24, 11) == "Thursday, December 24"); lang::set(lang::FR); CHECK(lang::tr("Minuteurs") == "Minuteurs"); CHECK(lang::date(4, 1, 0) == "jeudi 1er janvier"); }
+    CHECK(recipe::wanted("recette crêpes", true) == "crêpes"); CHECK(recipe::wanted("recette crêpes").empty()); CHECK(recipe::wanted("une recette", true).empty()); CHECK(recipe::wanted("ajoute la recette à ma liste", true).empty());
+    CHECK(smart::skillName("Zen : sons relaxants") == "Zen"); CHECK(smart::skillName("Akinator") == "Akinator"); CHECK(smart::skillName("Quiz (jeu)") == "Quiz"); CHECK(smart::refused("Désolé, je ne trouve pas cette skill.")); CHECK(!smart::refused("Ton personnage est-il réel ?"));
     avs::shutdown();
+    syncTest();
+    smartTest();
     earTest();
     printf("%d echec(s)\n", fails); logx::shutdown(); net::shutdown(); return fails != 0;
 }

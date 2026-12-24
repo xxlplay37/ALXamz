@@ -29,6 +29,7 @@ void text(const std::string& s, float x, float y, Font f, Color c, Align a = Lef
 float width(const std::string& s, Font f);
 void icon(int code, float cx, float cy, int size, Color c);  // size : 20, 36 ou 72
 
+int density();  // pixels réels par pixel d'interface
 int makeImage(const Picture& p);  // 0 si impossible
 void freeImage(int id);
 void image(int id, float cx, float cy);  // centrée

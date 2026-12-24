@@ -7,10 +7,19 @@
 *.3dsx
 *.map
 
-# Données personnelles : config.json contient le jeton du compte Amazon
+# Données personnelles : ces fichiers contiennent les jetons des comptes Amazon
 config.json
+/comptes/
+pc.txt
+notes.txt
 log.txt
 log_prev.txt
 reglages.txt
 minuteurs.txt
 raccourcis.txt
+
+# Données de test locales
+/ville.txt
+/recettes.txt
+/log*.txt
+/assets.aboutamazon.png

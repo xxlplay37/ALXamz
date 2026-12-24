@@ -1,5 +1,6 @@
 #include "avs.h"
 #include "log.h"
+#include "net.h"
 #include "platform.h"
 #include "util.h"
 
@@ -14,13 +15,16 @@
 
 namespace avs {
 static CURLM* s_multi = nullptr;
-static std::string s_host;       // serveur qui a accepté le jeton
+static std::string s_server;       // serveur qui a accepté le jeton
 static bool s_synced = false, s_caps = false;
-static int s_textVariant = -1;   // forme de l'événement texte acceptée
 static std::vector<Alert>* s_alerts = nullptr;  // valables pendant ask()
 static int* s_volume = nullptr;
 static std::string s_ptoken, s_pstate = "IDLE";  // état du lecteur
 static long long s_poffset = 0;
+// Question posée par Alexa (skill, « pour combien de temps ? ») : la réponse doit lui renvoyer le même « initiator », sinon la conversation repart de zéro.
+static bool s_expecting = false;
+static long long s_expectAt = 0;
+static std::string s_initiator, s_speech;  // s_initiator : JSON ou vide ; s_speech : dernière phrase d'Alexa
 static long long s_serverMs = 0, s_serverAt = 0;  // heure du serveur, et moment où on l'a lue
 
 struct Stream {
@@ -93,7 +97,7 @@ static void start(Stream& st, const std::string& url, const std::string& token, 
     curl_easy_setopt(st.h, CURLOPT_CAINFO, CA_FILE);
 #endif
     curl_easy_setopt(st.h, CURLOPT_CONNECTTIMEOUT, 15L);
-    curl_easy_setopt(st.h, CURLOPT_TIMEOUT, 60L);
+    curl_easy_setopt(st.h, CURLOPT_TIMEOUT, post ? 60L : 0L);
     curl_easy_setopt(st.h, CURLOPT_NOSIGNAL, 1L);
     curl_easy_setopt(st.h, CURLOPT_PRIVATE, (char*)&st);
     curl_multi_add_handle(s_multi, st.h);
@@ -139,7 +143,13 @@ static void parts(Stream& st, const std::function<void(const std::string&, const
         size_t a = st.in.find(sep, st.pos);
         if (a == std::string::npos) return;
         size_t b = st.in.find("\r\n" + sep, a + sep.size());
-        if (b == std::string::npos) return;  // morceau pas encore complet
+        if (b == std::string::npos) {  // morceau pas encore complet : on oublie ce qui est déjà lu
+            if (a > 65536) {
+                st.in.erase(0, a);
+                st.pos = 0;
+            }
+            return;
+        }
         size_t h = st.in.find("\r\n\r\n", a);
         if (h != std::string::npos && h < b) f(st.in.substr(a + sep.size(), h - a - sep.size()), st.in.substr(h + 4, b - h - 4));
         st.pos = b + 2;
@@ -186,7 +196,7 @@ static std::string eventBody(const char* ns, const char* name, json_t* payload, 
     }
     json_t* j = json_pack(
         "{s[{s{ss ss} s{ss si ss}} {s{ss ss} s{si sb}} {s{ss ss} s{ss sI ss}} {s{ss ss} s{so so}}] s{s{ss ss ss ss} so}}", "context",
-        "header", "namespace", "SpeechSynthesizer", "name", "SpeechState", "payload", "token", "", "offsetInMilliseconds", 0, "playerActivity", "FINISHED",
+        "header", "namespace", "SpeechSynthesizer", "name", "SpeechState", "payload", "token", s_speech.c_str(), "offsetInMilliseconds", 0, "playerActivity", "FINISHED",
         "header", "namespace", "Speaker", "name", "VolumeState", "payload", "volume", *s_volume, "muted", 0,
         "header", "namespace", "AudioPlayer", "name", "PlaybackState", "payload", "token", s_ptoken.c_str(), "offsetInMilliseconds", (json_int_t)s_poffset, "playerActivity", s_pstate.c_str(),
         "header", "namespace", "Alerts", "name", "AlertsState", "payload", "allAlerts", all, "activeAlerts", active,
@@ -204,9 +214,9 @@ static std::string eventBody(const char* ns, const char* name, json_t* payload, 
 struct Collected {
     std::map<std::string, std::string> audio;  // Content-ID -> mp3
     std::vector<std::string> speak;            // cid dans l'ordre
-    std::string caption, card, exception;
+    std::string caption, card, exception, initiator, speech;
     std::vector<std::pair<const char*, std::string>> acks;  // événements à confirmer : nom, jeton
-    bool any = false, expect = false;
+    bool any = false, expect = false, alerts = false, completed = false;
     Reply r;  // cartes et musique
     long long last = 0;
     bool complete() const
@@ -217,6 +227,9 @@ struct Collected {
         return true;
     }
 };
+
+// Heure d'Amazon : le service vocal ne l'envoie pas toujours, on prend alors celle des autres requêtes.
+long long serverNow() { return s_serverMs ? s_serverMs + platform::nowMs() - s_serverAt : net::serverNow(); }
 
 static void dropAlert(const std::string& token)
 {
@@ -321,6 +334,42 @@ static void readPlayer(json_t* pl, NowPlaying& p)
     p.any = !p.title.empty();
 }
 
+// Messages destinés aux applications Alexa : morceau en cours, changement de minuteur...
+static void appMessage(Collected& c, json_t* pl)
+{
+    size_t i;
+    json_t* u;
+    json_array_foreach(json_object_get(pl, "renderingUpdates"), i, u)
+    {
+        std::string meta = jstr(u, "resourceMetadata");
+        json_t* m = json_loads(meta.c_str(), 0, nullptr);
+        std::string cmd = jstr(m, "command");
+        json_t* body = json_object_get(m, "payload");
+        json_t* inner = json_is_string(body) ? json_loads(json_string_value(body), 0, nullptr) : json_incref(body);
+        LOG("avs: message %s", cmd.c_str());
+        if (cmd == "PUSH_NOTIFICATION_CHANGE") c.r.checkTimers = c.any = true;
+        if (cmd == "NotifyNowPlayingUpdated") {
+            json_t* n = json_object_get(json_object_get(json_object_get(inner, "update"), "update"), "nowPlayingData");
+            json_t *t = json_object_get(n, "infoText"), *art = json_object_get(n, "mainArt");
+            NowPlaying p;
+            p.title = jstr(t, "title");
+            p.sub = jstr(t, "subText1");
+            std::string album = jstr(t, "subText2");
+            if (!album.empty()) p.sub += (p.sub.empty() ? "" : " - ") + album;
+            for (const char* k : {"mediumUrl", "largeUrl", "url", "fullUrl", "smallUrl"})
+                if (p.image.empty()) p.image = jstr(art, k);
+            p.lengthMs = (long long)json_number_value(json_object_get(json_object_get(n, "progress"), "mediaLength"));
+            p.any = !p.title.empty();
+            if (p.any) {
+                c.r.playing = p;
+                c.any = true;
+            }
+        }
+        json_decref(inner);
+        json_decref(m);
+    }
+}
+
 static void onPart(Collected& c, const std::string& head, const std::string& data)
 {
     c.last = platform::nowMs();
@@ -340,35 +389,47 @@ static void onPart(Collected& c, const std::string& head, const std::string& dat
     json_t *h = json_object_get(d ? d : j, "header"), *pl = json_object_get(d ? d : j, "payload");
     std::string ns = jstr(h, "namespace"), name = jstr(h, "name");
     LOG("avs: directive %s.%s", ns.c_str(), name.c_str());
+    if (json_object_get(pl, "renderingUpdates")) appMessage(c, pl);
     if (name == "Exception") {
         c.exception = jstr(pl, "code") + " " + jstr(pl, "description");
     } else if (ns == "SpeechSynthesizer" && name == "Speak") {
         std::string url = jstr(pl, "url");
+        c.speech = jstr(pl, "token");
         if (url.compare(0, 4, "cid:") == 0) c.speak.push_back(url.substr(4));
         std::string t = captionText(jstr(json_object_get(pl, "caption"), "content"));
         if (!t.empty()) c.caption += (c.caption.empty() ? "" : " ") + t;
         c.any = true;
     } else if (ns == "SpeechRecognizer" && name == "ExpectSpeech") {
         c.expect = c.any = true;
+        json_t* who = json_object_get(pl, "initiator");
+        char* raw = who ? json_dumps(who, JSON_COMPACT | JSON_ENCODE_ANY) : nullptr;
+        c.initiator = raw ? raw : "";
+        free(raw);
+        LOG("avs: Alexa attend une reponse, initiator %d", !c.initiator.empty());
     } else if (ns == "Alerts" && name == "SetAlert") {
+        c.alerts = true;
         Alert a;
         a.token = jstr(pl, "token");
         a.type = jstr(pl, "type");
         a.when = jstr(pl, "scheduledTime");
         long long at = isoToMs(a.when);
         dropAlert(a.token);
-        if (at && s_serverMs) {
-            a.dueMs = at - s_serverMs + s_serverAt;
+        const long long server = serverNow();
+        if (at && server) {
+            a.dueMs = at - server + platform::nowMs();
             a.totalMs = a.dueMs - platform::nowMs();
             s_alerts->push_back(a);
         }
-        c.acks.push_back({at && s_serverMs ? "SetAlertSucceeded" : "SetAlertFailed", a.token});
+        LOG("avs: minuteur recu, type %s, dans %lld s%s", a.type.c_str(), a.totalMs / 1000, at && server ? "" : " (date illisible)");
+        c.acks.push_back({at && server ? "SetAlertSucceeded" : "SetAlertFailed", a.token});
         c.any = true;
     } else if (ns == "Alerts" && name == "DeleteAlert") {
+        c.alerts = true;
         dropAlert(jstr(pl, "token"));
         c.acks.push_back({"DeleteAlertSucceeded", jstr(pl, "token")});
         c.any = true;
     } else if (ns == "Alerts" && name == "DeleteAlerts") {
+        c.alerts = true;
         size_t i;
         json_t* t;
         json_array_foreach(json_object_get(pl, "tokens"), i, t) if (json_string_value(t)) dropAlert(json_string_value(t));
@@ -388,6 +449,13 @@ static void onPart(Collected& c, const std::string& head, const std::string& dat
         p.replaceQueue = b == "REPLACE_ENQUEUED";
         LOG("avs: musique, %s, adresse %.24s..., format %s", b.c_str(), p.url.c_str(), jstr(st, "streamFormat").c_str());
         if (!p.url.empty()) c.r.plays.push_back(p);
+        json_t* md = json_object_get(json_object_get(pl, "audioItem"), "metadata");  // certaines skills donnent titre et pochette ici
+        if (!c.r.playing.any && !jstr(md, "title").empty()) {
+            c.r.playing.title = jstr(md, "title");
+            c.r.playing.sub = jstr(md, "subtitle");
+            c.r.playing.image = imageUrl(json_object_get(md, "art"));
+            c.r.playing.any = true;
+        }
         c.any = true;
     } else if (ns == "AudioPlayer" && name == "Stop") {
         c.r.stopMusic = c.any = true;
@@ -401,6 +469,8 @@ static void onPart(Collected& c, const std::string& head, const std::string& dat
         readCard(pl, c.r.card);
         if (c.card.empty()) c.card = c.r.card.body;
         c.any = true;
+    } else if (name == "RequestProcessingCompleted") {
+        c.completed = true;
     } else if (!ns.empty() && ns != "System") {
         for (const char* k : {"textField", "text", "content"})
             if (c.card.empty()) c.card = jstr(pl, k);
@@ -427,7 +497,7 @@ static long sendEvent(const std::string& token, Stream& down, std::string body, 
 {
     Stream ev;
     ev.body = std::move(body);
-    start(ev, "https://" + s_host + "/v20160207/events", token, true);
+    start(ev, "https://" + s_server + "/v20160207/events", token, true);
     auto collect = [&]() {
         if (!c) return;
         auto f = [&](const std::string& h, const std::string& d) { onPart(*c, h, d); };
@@ -446,16 +516,32 @@ static long sendEvent(const std::string& token, Stream& down, std::string body, 
         pump(waitMs, [&]() {
             collect();
             long long quiet = platform::nowMs() - c->last;
-            return !c->exception.empty() || down.done || (c->complete() && quiet > 1200) || (c->any && c->speak.empty() && quiet > 4000);
+            return !c->exception.empty() || down.done || (c->complete() && quiet > (c->completed ? 400 : 1200)) || (c->any && c->speak.empty() && quiet > (c->completed ? 1500 : 4000)) || (c->completed && !c->any && quiet > 1500);
         });
     stop(ev);
     return st;
 }
 
+// Le canal descendant reste ouvert entre deux demandes : Alexa y envoie les minuteurs et les alarmes, parfois après sa phrase.
+static Stream s_down;
+static std::string s_downToken;
+static long long s_used = 0, s_seenAt = 0;  // dernière demande ; dernier passage dans idle()
+
+static void hangUp(const char* why)
+{
+    if (s_down.h) LOG("avs: connexion fermee (%s), canal %ld", why, s_down.status);
+    if (s_multi) {
+        stop(s_down);
+        curl_multi_cleanup(s_multi);  // ferme aussi la connexion, peut-être morte
+    }
+    s_multi = nullptr;
+    s_down = Stream();
+}
+
 static bool openDown(Stream& down, Amazon& az, const std::string& token, std::string& err)
 {
     std::vector<std::string> hosts;
-    if (!s_host.empty()) hosts.push_back(s_host);
+    if (!s_server.empty()) hosts.push_back(s_server);
     else {
         const std::string& p = az.cfg.amazonPage;
         const char* r = p == "amazon.com" || p == "amazon.ca" || p == "amazon.com.mx" || p == "amazon.com.br" ? "na"
@@ -470,20 +556,25 @@ static bool openDown(Stream& down, Amazon& az, const std::string& token, std::st
         curl_easy_getinfo(down.h, CURLINFO_HTTP_VERSION, &ver);
         LOG("avs: canal %s -> %ld (HTTP/%s) %s", h.c_str(), down.status, ver == CURL_HTTP_VERSION_2_0 ? "2" : "1.1", down.rc == CURLE_OK ? "" : curl_easy_strerror(down.rc));
         if (down.status == 200) {
-            if (s_host != h) s_synced = false;
-            s_host = h;
+            if (s_server != h) s_synced = false;
+            s_server = h;
             return true;
         }
         err = down.status ? "HTTP " + std::to_string(down.status) : "pas de connexion";
         stop(down);
     }
-    s_host.clear();
+    s_server.clear();
     return false;
 }
 
 // Ouvre le canal et présente la console à Alexa (une seule fois par connexion).
-static bool openSession(Amazon& az, Stream& down, std::string& token, std::string& err)
+static bool openSession(Amazon& az, std::string& token, std::string& err)
 {
+    Stream& down = s_down;
+    s_used = s_seenAt = platform::nowMs();
+    if (s_multi) pump(0, []() { return false; });
+    if (s_down.h && !s_down.done && !(token = az.accessToken(false, err)).empty() && token == s_downToken) return true;
+    if (s_down.h) stop(s_down);
     if (!s_multi) {
         s_multi = curl_multi_init();
         curl_multi_setopt(s_multi, CURLMOPT_PIPELINING, (long)CURLPIPE_MULTIPLEX);
@@ -493,16 +584,20 @@ static bool openSession(Amazon& az, Stream& down, std::string& token, std::strin
         token = az.accessToken(attempt > 0, err);  // 2e essai : jeton neuf
         if (token.empty()) return false;
         if (!s_caps) {
-            // Avec les cartes illustrées si Amazon l'accepte, sinon la liste qui marchait déjà.
-            std::string base = readFile(CAPS_FILE), rich = base;
-            const std::string mark = "\"capabilities\":[";
-            size_t p = rich.find(mark);
-            if (p != std::string::npos) rich.insert(p + mark.size(), "{\"type\":\"AlexaInterface\",\"interface\":\"TemplateRuntime\",\"version\":\"1.0\"},");
-            s_caps = az.declareCapabilities(token, rich);
-            LOG("avs: cartes illustrees %s", s_caps ? "acceptees" : "refusees");
-            if (!s_caps) s_caps = az.declareCapabilities(token, base);
+            // De la plus riche à celle qui marchait déjà : sous-titres de la voix (1.3) et cartes illustrées.
+            const std::string base = readFile(CAPS_FILE), voice = "{\"version\":\"1.0\",\"interface\":\"SpeechSynthesizer\"", mark = "\"capabilities\":[";
+            for (int v = 3; v >= 0 && !s_caps; v--) {
+                std::string j = base;
+                size_t p = j.find(voice);
+                if ((v & 1) && p != std::string::npos) j.replace(p, voice.size(), "{\"version\":\"1.3\",\"interface\":\"SpeechSynthesizer\"");
+                p = j.find(mark);
+                if ((v & 2) && p != std::string::npos) j.insert(p + mark.size(), "{\"type\":\"AlexaInterface\",\"interface\":\"TemplateRuntime\",\"version\":\"1.0\"},");
+                s_caps = az.declareCapabilities(token, j);
+                LOG("avs: sous-titres %d, cartes %d : %s", v & 1, v >> 1, s_caps ? "accepte" : "refuse");
+            }
         }
         open = openDown(down, az, token, err);
+        s_downToken = open ? token : "";
     }
     if (!open) return false;
     if (!s_synced) {
@@ -516,8 +611,8 @@ static bool openSession(Amazon& az, Stream& down, std::string& token, std::strin
 static void finish(Collected& c, Stream& down, const std::string& token, Reply& out, std::string& err)
 {
     for (auto& a : c.acks) sendEvent(token, down, eventBody("Alerts", a.first, json_pack("{ss}", "token", a.second.c_str()), ""), nullptr);
-    stop(down);
     out = c.r;
+    out.alerts = c.alerts;
     int n = 0;
     for (auto& p : out.plays)
         if (p.url.compare(0, 4, "cid:") == 0) {  // le son est joint au message : on passe par la carte SD
@@ -532,9 +627,18 @@ static void finish(Collected& c, Stream& down, const std::string& token, Reply& 
         if (c.audio.count(id)) out.mp3.push_back(c.audio[id]);
     out.text = !c.caption.empty() ? c.caption : c.card;
     out.expectSpeech = c.expect;
-    out.understood = c.any;
+    out.speech = c.speech;
+    if (!c.speech.empty()) s_speech = c.speech;
+    if (c.expect) {
+        s_expecting = true;
+        s_expectAt = platform::nowMs();
+        s_initiator = c.initiator;
+    }
+    // « stop » : Alexa traite la demande sans rien répondre, ce n'est pas une erreur.
+    out.silent = c.completed && !c.any && c.exception.empty();
+    out.understood = c.any || (c.completed && c.exception.empty());
     LOG("avs: %u voix, texte %u octets, morceaux %u, carte %d, exception '%s'", (unsigned)out.mp3.size(), (unsigned)out.text.size(), (unsigned)out.plays.size(), out.card.kind, c.exception.c_str());
-    if (!c.any) err = c.exception.empty() ? "Alexa n'a rien répondu" : c.exception;
+    if (!out.understood) err = c.exception.empty() ? "Alexa n'a rien répondu" : c.exception;
 }
 
 void setPlayer(const std::string& token, long long offsetMs, const std::string& activity)
@@ -549,12 +653,13 @@ bool event(Amazon& az, const std::string& ns, const std::string& name, const std
     s_alerts = &alerts;
     s_volume = &volume;
     std::string token;
-    Stream down;
-    if (!openSession(az, down, token, err)) return false;
+    if (!openSession(az, token, err)) return false;
+    Stream& down = s_down;
     Collected c;
     json_t* p = json_loads(payload.c_str(), 0, nullptr);
     // Seuls ces événements appellent un nouveau morceau : on n'attend pas pour les autres.
-    bool wait = name == "PlaybackNearlyFinished" || name == "PlaybackFinished" || ns == "PlaybackController";
+    bool wait = name == "PlaybackNearlyFinished" || name == "PlaybackFinished" || name == "ExpectSpeechTimedOut" || ns == "PlaybackController";
+    if (name == "ExpectSpeechTimedOut") s_expecting = false;
     long st = sendEvent(token, down, eventBody(ns.c_str(), name.c_str(), p ? p : json_object(), ""), &c, wait ? 6000 : 300);
     finish(c, down, token, out, err);
     return st >= 200 && st < 300;
@@ -565,35 +670,80 @@ bool ask(Amazon& az, const std::string& text, const std::string& pcm, std::vecto
     s_alerts = &alerts;
     s_volume = &volume;
     std::string token;
-    Stream down;
-    if (!openSession(az, down, token, err)) return false;
+    if (!openSession(az, token, err)) return false;
+    Stream& down = s_down;
     Collected c;
     if (!pcm.empty()) {
-        json_t* p = json_pack("{ss ss s{ss s{}}}", "profile", "CLOSE_TALK", "format", "AUDIO_L16_RATE_16000_CHANNELS_1", "initiator", "type", "PRESS_AND_HOLD", "payload");
-        sendEvent(token, down, eventBody("SpeechRecognizer", "Recognize", p, pcm), &c);
+        if (platform::nowMs() - s_expectAt > 180000) s_expecting = false;  // question trop ancienne
+        json_t* p = json_pack("{ss ss}", "profile", "CLOSE_TALK", "format", "AUDIO_L16_RATE_16000_CHANNELS_1");
+        if (!s_expecting) json_object_set_new(p, "initiator", json_pack("{ss s{}}", "type", "PRESS_AND_HOLD", "payload"));
+        else if (!s_initiator.empty()) json_object_set_new(p, "initiator", json_loads(s_initiator.c_str(), JSON_DECODE_ANY, nullptr));
+        LOG("avs: %s", s_expecting ? "suite de la conversation" : "nouvelle demande");
+        s_expecting = false;
+        std::string body = eventBody("SpeechRecognizer", "Recognize", p, pcm);
+        if (sendEvent(token, down, body, &c) == 0) {  // connexion morte : une seule nouvelle tentative, sur une connexion neuve
+            hangUp("connexion morte");
+            if (!openSession(az, token, err)) return false;
+            sendEvent(token, down, body, &c);
+        }
     } else {
+        s_expecting = false;
         // Forme non documentée : on essaie les variantes connues, puis on garde celle qui marche.
         static const struct { const char *ns, *key; } V[] = {{"Text", "textMessage"}, {"Alexa.Input.Text", "text"}, {"Alexa.Input.Text", "textMessage"}};
         for (int i = 0; i < 3; i++) {
-            if (s_textVariant >= 0 && i != s_textVariant) continue;
+            if (az.cfg.textVariant >= 0 && i != az.cfg.textVariant) continue;
             c = Collected();
             LOG("avs: texte, variante %d", i);
-            sendEvent(token, down, eventBody(V[i].ns, "TextMessage", json_pack("{ss}", V[i].key, text.c_str()), ""), &c);
-            if (c.any) {
-                s_textVariant = i;
+            std::string body = eventBody(V[i].ns, "TextMessage", json_pack("{ss}", V[i].key, text.c_str()), "");
+            if (sendEvent(token, down, body, &c) == 0) {
+                hangUp("connexion morte");
+                if (!openSession(az, token, err)) return false;
+                sendEvent(token, down, body, &c);
+            }
+            if (c.any || (c.completed && c.exception.empty())) {  // acceptée, même sans réponse : ne surtout pas renvoyer la commande
+                if (az.cfg.textVariant != i) {
+                    az.cfg.textVariant = i;
+                    az.save();
+                }
                 break;
             }
         }
     }
     finish(c, down, token, out, err);
+    if (!out.understood && pcm.empty()) az.cfg.textVariant = -1;  // la prochaine commande réessaiera toutes les formes
+    if (!out.understood) hangUp("sans reponse");  // la prochaine demande repartira d'une connexion neuve
     return out.understood;
+}
+
+bool idle(Amazon& az, std::vector<Alert>& alerts, int& volume, Reply& out)
+{
+    (void)az;
+    long long now = platform::nowMs(), gap = now - s_seenAt;
+    s_seenAt = now;
+    if (!s_multi || !s_down.h) return false;
+    if (gap > 10000 || now - s_used > 280000) {  // console mise en veille, ou plus rien depuis presque 5 min : on raccroche
+        hangUp("inactivite");
+        return false;
+    }
+    s_alerts = &alerts;
+    s_volume = &volume;
+    pump(0, []() { return false; });
+    Collected c;
+    parts(s_down, [&](const std::string& h, const std::string& d) { onPart(c, h, d); });
+    if (!c.any) {
+        if (s_down.done) hangUp("fermee par Amazon");
+        return false;
+    }
+    std::string err;
+    finish(c, s_down, s_downToken, out, err);
+    return true;
 }
 
 void shutdown()
 {
-    if (s_multi) curl_multi_cleanup(s_multi);
-    s_multi = nullptr;
-    s_host.clear();
-    s_synced = s_caps = false;
+    hangUp("arret");
+    s_server.clear();
+    s_synced = s_caps = s_expecting = false;
+    s_speech.clear();
 }
 } // namespace avs

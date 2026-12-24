@@ -7,6 +7,8 @@ namespace platform {
 bool randomBytes(void* out, size_t n) { return R_SUCCEEDED(sslcGenerateRandomData((u8*)out, n)); }
 void sleepMs(int ms) { svcSleepThread((s64)ms * 1000000); }
 long long nowMs() { return osGetTime(); }
+std::string musicDir() { return "sdmc:/music"; }
+std::vector<std::string> photoDirs() { return {"sdmc:/photos", "sdmc:/DCIM"}; }
 std::string localIp()
 {
     in_addr a;
@@ -19,14 +21,14 @@ Mutex::~Mutex() { delete (LightLock*)m_; }
 void Mutex::lock() { LightLock_Lock((LightLock*)m_); }
 void Mutex::unlock() { LightLock_Unlock((LightLock*)m_); }
 
-Thread* startThread(void (*f)(void*), size_t stack, bool heavy)
+Thread* startThread(void (*f)(void*), size_t stack, Role role)
 {
     s32 prio = 0x30;
     svcGetThreadPriority(&prio, CUR_THREAD_HANDLE);
     bool n3ds = false;
     APT_CheckNew3DS(&n3ds);
-    ::Thread t = heavy && n3ds ? threadCreate(f, nullptr, stack, prio, 2, false) : nullptr;  // cœur libre de la New 3DS
-    if (!t) t = threadCreate(f, nullptr, stack, prio - 1, -2, false);
+    ::Thread t = n3ds ? threadCreate(f, nullptr, stack, role == Sound ? prio : prio + 4, 2, false) : nullptr;  // cœur libre de la New 3DS
+    if (!t) t = threadCreate(f, nullptr, stack, role == Sound ? prio - 1 : prio + 2, -2, false);
     return (Thread*)t;
 }
 void joinThread(Thread* t)

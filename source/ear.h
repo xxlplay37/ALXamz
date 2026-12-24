@@ -12,7 +12,7 @@ public:
     WakeWord wake;
     bool wakeOn = false, muted = false;
 
-    void begin(bool preroll);  // commence une phrase ; preroll : garde le dernier quart de seconde
+    void begin(bool preroll, int patience = 5);  // patience : secondes sans parler avant d'abandonner ; commence une phrase ; preroll : garde le dernier quart de seconde
     void finish();             // bouton relâché
     void cancel();
     Event feed(const int16_t* pcm, int n);
@@ -23,7 +23,7 @@ public:
 
 private:
     bool rec_ = false, spoke_ = false, finish_ = false;
-    int quiet_ = 0, skip_ = 0;  // en échantillons
+    int quiet_ = 0, skip_ = 0, patience_ = 5;  // en échantillons, sauf patience_
     float level_ = 0, noise_ = 60;
     std::vector<int16_t> said_, last_;
 };

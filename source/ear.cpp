@@ -4,11 +4,12 @@
 
 constexpr int RATE = 16000, PREROLL = RATE / 4, MAX_SAY = RATE * 12;
 
-void Ear::begin(bool preroll)
+void Ear::begin(bool preroll, int patience)
 {
+    patience_ = patience;
     said_.clear();
     if (preroll) said_ = last_;
-    skip_ = preroll ? RATE * 3 / 10 : 0;  // la fin du mot « Alexa » ne compte pas comme une phrase
+    skip_ = preroll ? RATE * 3 / 10 : RATE * 15 / 100;  // la fin du mot « Alexa », ou l'écho de sa voix, ne compte pas comme une phrase
     last_.clear();
     rec_ = true;
     spoke_ = finish_ = false;
@@ -58,7 +59,7 @@ Ear::Event Ear::feed(const int16_t* pcm, int n)
         quiet_ += n;
 
     bool end = finish_ || (int)said_.size() >= MAX_SAY || (spoke_ && quiet_ > RATE * 9 / 10);
-    if (!end && !(!spoke_ && quiet_ > RATE * 5)) return None;
+    if (!end && !(!spoke_ && quiet_ > RATE * patience_)) return None;
     rec_ = false;
     wake.reset();
     // Un bouton maintenu vaut confirmation : on envoie même une voix très basse.

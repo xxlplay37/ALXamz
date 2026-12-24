@@ -127,12 +127,12 @@ void mute(bool on)
     if (s_ear->muted && !on) s_ear->wake.reset();
     s_ear->muted = on;
 }
-bool begin(bool preroll)
+bool begin(bool preroll, int patience)
 {
     if (!s_ready) return false;
     Guard g;
     s_event = Ear::None;
-    s_ear->begin(preroll);
+    s_ear->begin(preroll, patience);
     return true;
 }
 void finish() { Guard g; s_ear->finish(); }

@@ -1,0 +1,19 @@
+#include <winver.h>
+1 ICON "icon.ico"
+1 24 "app.manifest"
+1 VERSIONINFO
+FILEVERSION 1,0,0,0
+PRODUCTVERSION 1,0,0,0
+FILEFLAGSMASK 0x3f
+FILEOS 0x40004
+FILETYPE 1
+{
+  BLOCK "StringFileInfo" { BLOCK "040904b0" {
+    VALUE "FileDescription", "ALXamz\0"
+    VALUE "ProductName", "ALXamz\0"
+    VALUE "FileVersion", "1.0.0\0"
+    VALUE "ProductVersion", "1.0.0\0"
+    VALUE "LegalCopyright", "Projet amateur sous licence MIT, sans lien avec Amazon\0"
+  } }
+  BLOCK "VarFileInfo" { VALUE "Translation", 0x409, 1200 }
+}

@@ -1,9 +1,11 @@
 #include "player.h"
 #include "log.h"
+#include "music.h"
 #include "platform.h"
 #include "util.h"
 
 #include <atomic>
+#include <cmath>
 #include <cstring>
 #include <curl/curl.h>
 #include <deque>
@@ -25,7 +27,7 @@ struct Fetch {
     bool done = false, paused = false, allCa = false;
     CURLcode rc = CURLE_OK;
     long status = 0;
-    long long length = -1;
+    long long length = -1, from = 0;
     size_t icyEvery = 0, icyLeft = 0, icyMeta = 0;
 };
 static CURLM* s_multi = nullptr;
@@ -86,16 +88,18 @@ static void closeFetch(Fetch& f)
     f = Fetch();
 }
 
-static void openFetch(Fetch& f, const std::string& url, bool icy, bool allCa = false)
+static void openFetch(Fetch& f, const std::string& url, bool icy, bool allCa = false, long long from = 0)
 {
     closeFetch(f);
     f.url = url;
     f.allCa = allCa;
+    f.from = from;
     f.h = curl_easy_init();
     if (icy) f.hdr = curl_slist_append(nullptr, "Icy-MetaData: 1");
     curl_easy_setopt(f.h, CURLOPT_URL, url.c_str());
+    if (from > 0) curl_easy_setopt(f.h, CURLOPT_RANGE, (std::to_string(from) + "-").c_str());
     curl_easy_setopt(f.h, CURLOPT_HTTPHEADER, f.hdr);
-    curl_easy_setopt(f.h, CURLOPT_USERAGENT, "Mozilla/5.0 (Nintendo 3DS) Alexa3DS");
+    curl_easy_setopt(f.h, CURLOPT_USERAGENT, "Mozilla/5.0 (Nintendo 3DS) ALXamz");
     curl_easy_setopt(f.h, CURLOPT_WRITEFUNCTION, onData);
     curl_easy_setopt(f.h, CURLOPT_WRITEDATA, &f);
     curl_easy_setopt(f.h, CURLOPT_HEADERFUNCTION, onHead);
@@ -131,7 +135,7 @@ static void pumpFetch(Fetch& f, int waitMs)
             if (f.rc == CURLE_PEER_FAILED_VERIFICATION && !f.allCa) {
                 bool icy = f.hdr != nullptr;
                 std::string u = f.url;
-                openFetch(f, u, icy, true);
+                openFetch(f, u, icy, true, f.from);
                 return;
             }
         }
@@ -194,6 +198,7 @@ static std::string resolveUrl(const std::string& base, const std::string& u)
 
 // ---------------------------------------------------------------- État partagé
 static std::atomic<bool> s_quit{false}, s_pause{false}, s_change{false};
+static std::atomic<int> s_seek{-1};  // position demandée en ms, -1 : rien
 static std::deque<Track> s_queue;  // protégés par s_mutex
 static std::deque<Event> s_events;
 static Info s_info;
@@ -227,6 +232,7 @@ struct Deck {
     bool hls = false, hlsLive = false, segment = false;
     std::string listUrl;
     std::deque<std::string> segs;
+    std::vector<std::pair<std::string, int>> all;  // tous les morceaux d'un HLS non direct, avec leur durée en ms
     long long seq = -1, nextList = 0;
     int target = 6;
     Ts ts;
@@ -235,9 +241,14 @@ struct Deck {
     mp3dec_t mp3;
     HANDLE_AACDECODER aac = nullptr;
     short pcm[2048 * 8];
-    int have = 0, rate = 0, ch = 0;
+    int have = 0, rate = 0, ch = 0, kbps = 0;
     long long played = 0, skip = 0;  // en images audio
     bool started = false, nearly = false;
+    // Avance et retour
+    std::string url;            // adresse finale, sans les listes de lecture
+    long long size = 0, begin = 0, used = 0, lenMs = 0;  // octets : total, début du son, déjà décodés
+    bool exact = false;         // durée lue dans le fichier (et pas estimée)
+    std::string tagTitle, tagArtist;
     ~Deck()
     {
         closeFetch(f);
@@ -273,6 +284,8 @@ static bool readHlsList(Deck& d, std::string& err)
         int bestBw = 0, bw = 0;
         std::string best;
         std::vector<std::string> segs;
+        std::vector<int> durs;
+        int dur = 0;
         for (size_t p = 0; p < body.size();) {
             size_t e = body.find('\n', p);
             if (e == std::string::npos) e = body.size();
@@ -287,6 +300,7 @@ static bool readHlsList(Deck& d, std::string& err)
                 } else if (s.compare(0, 22, "#EXT-X-MEDIA-SEQUENCE:") == 0) seq = atoll(s.c_str() + 22);
                 else if (s.compare(0, 22, "#EXT-X-TARGETDURATION:") == 0) d.target = std::max(1, atoi(s.c_str() + 22));
                 else if (s.compare(0, 14, "#EXT-X-ENDLIST") == 0) endList = true;
+                else if (s.compare(0, 8, "#EXTINF:") == 0) dur = (int)(atof(s.c_str() + 8) * 1000);
                 else if (s.compare(0, 11, "#EXT-X-KEY:") == 0 && s.find("METHOD=NONE") == std::string::npos) key = true;
                 else if (s.compare(0, 11, "#EXT-X-MAP:") == 0) {
                     err = "format non pris en charge (fMP4)";
@@ -298,7 +312,10 @@ static bool readHlsList(Deck& d, std::string& err)
                     bestBw = bw;
                 }
             } else
+            {
                 segs.push_back(resolveUrl(base, s));
+                durs.push_back(dur);
+            }
         }
         if (master) {
             d.listUrl = best;
@@ -309,6 +326,12 @@ static bool readHlsList(Deck& d, std::string& err)
             return false;
         }
         d.hlsLive = !endList;
+        if (endList && d.all.empty())
+            for (size_t i = 0; i < segs.size(); i++) {
+                d.all.push_back({segs[i], durs[i]});
+                d.lenMs += durs[i];
+                d.exact = true;
+            }
         long long first = d.seq < 0 && d.hlsLive && segs.size() > 3 ? seq + (long long)segs.size() - 3 : std::max(d.seq, seq);
         for (size_t i = 0; i < segs.size(); i++)
             if (seq + (long long)i >= first) d.segs.push_back(segs[i]);
@@ -327,6 +350,11 @@ static bool open(Deck& d, std::string& err)
     if (url.find("://") == std::string::npos || url.compare(0, 5, "sdmc:") == 0) {
         d.file = fopen(url.c_str(), "rb");
         if (!d.file) err = "fichier introuvable";
+        else {
+            fseek(d.file, 0, SEEK_END);
+            d.size = ftell(d.file);
+            fseek(d.file, 0, SEEK_SET);
+        }
         return d.file != nullptr;
     }
     for (int hop = 0; hop < 5; hop++) {
@@ -350,7 +378,11 @@ static bool open(Deck& d, std::string& err)
             return readHlsList(d, err);
         }
         bool list = b.compare(0, 7, "#EXTM3U") == 0 || b.compare(0, 10, "[playlist]") == 0 || (h == 0) || strstr(d.f.type.c_str(), "mpegurl") || strstr(d.f.type.c_str(), "scpls");
-        if (!list) return true;
+        if (!list) {
+            d.url = url;
+            if (d.f.length > 0 && !d.f.icyEvery) d.size = d.f.length;
+            return true;
+        }
         if (h == std::string::npos) {
             err = "liste de lecture vide";
             return false;
@@ -415,6 +447,13 @@ static int decode(Deck& d)
     }
     size_t n = d.in.size() - d.at;
     if (size_t t = d.codec == Deck::Unknown ? id3Size(d.in, d.at) : 0) {
+        if (n < t && n < 16384 && !d.ended) return 0;  // titre et artiste sont au début
+        music::Song song;
+        if (music::parseId3(d.in.substr(d.at, std::min(t, (size_t)65536)), song)) {
+            d.tagTitle = song.info.title;
+            d.tagArtist = song.info.sub;
+        }
+        d.begin = t;
         if (n < t) {  // étiquette incomplète (pochette) : on jette ce qui est déjà là
             if (d.ended) return -1;
             d.tag = t - n;
@@ -458,6 +497,7 @@ static int decode(Deck& d)
         d.have = s;
         d.rate = fi.hz;
         d.ch = fi.channels;
+        d.kbps = fi.bitrate_kbps;
         return 1;
     }
     UCHAR* ptr = (UCHAR*)p;
@@ -473,6 +513,65 @@ static int decode(Deck& d)
     d.rate = si->sampleRate;
     d.ch = si->numChannels;
     return 1;
+}
+
+// Durée totale : lue dans l'en-tête « Xing » d'un MP3, sinon estimée d'après le débit.
+static void measure(Deck& d, const std::string& frame, int kbps)
+{
+    if (d.exact || d.size <= 0) return;
+    size_t x = frame.find("Xing");
+    if (x == std::string::npos) x = frame.find("Info");
+    if (d.codec == Deck::Mp3 && d.used == 0 && x != std::string::npos && x + 12 <= frame.size() && (frame[x + 7] & 1)) {
+        const unsigned char* b = (const unsigned char*)frame.data() + x + 8;
+        long long frames = (long long)b[0] << 24 | b[1] << 16 | b[2] << 8 | b[3];
+        d.lenMs = frames * d.have * 1000 / d.rate;
+        d.exact = d.lenMs > 0;
+        return;
+    }
+    if (d.codec == Deck::Mp3 && kbps > 0 && !d.lenMs) d.lenMs = (d.size - d.begin) * 8 / kbps;
+    if (d.codec == Deck::Aac && d.used > 60000 && !d.lenMs && d.played > 0) d.lenMs = (d.size - d.begin) * (d.played * 1000 / d.rate) / d.used;
+}
+
+static bool canSeek(const Deck& d) { return d.lenMs > 1000 && d.codec != Deck::Unknown && d.rate > 0 && (d.file || (d.hls ? !d.hlsLive : d.size > 0)); }
+
+static bool jump(Deck& d, long long ms, std::string& err)
+{
+    ms = std::max(0LL, std::min(ms, d.lenMs - 500));
+    long long at = ms;  // position réellement atteinte ; le reste est sauté en décodant
+    d.ended = false;
+    if (d.hls) {
+        size_t i = 0;
+        at = 0;
+        while (i + 1 < d.all.size() && at + d.all[i].second <= ms) at += d.all[i++].second;
+        closeFetch(d.f);
+        d.segment = false;
+        d.segs.clear();
+        for (; i < d.all.size(); i++) d.segs.push_back(d.all[i].first);
+    } else {
+        long long off = d.begin + (d.size - d.begin) * ms / d.lenMs;
+        if (d.file) fseek(d.file, (long)off, SEEK_SET);
+        else {
+            openFetch(d.f, d.url, false, false, off);
+            long long end = platform::nowMs() + 15000;
+            while (!stopped() && !d.f.done && d.f.buf.empty() && platform::nowMs() < end) pumpFetch(d.f, 20);
+            if (d.f.status >= 400 || d.f.buf.empty()) {
+                err = "impossible de se déplacer dans ce morceau";
+                return false;
+            }
+            if (d.f.status == 200) at = 0;  // le serveur repart du début
+        }
+    }
+    d.in.clear();
+    d.at = d.tag = 0;
+    d.have = 0;
+    d.nearly = false;
+    d.played = at * d.rate / 1000;
+    d.skip = (ms - at) * d.rate / 1000;
+    if (d.codec == Deck::Mp3) mp3dec_init(&d.mp3);
+    else aacDecoder_SetParam(d.aac, AAC_TPDEC_CLEAR_BUFFER, 1);
+    sink::reset();
+    LOG("lecteur: position %lld s", ms / 1000);
+    return true;
 }
 
 static std::string icyTitle(const std::string& m)
@@ -499,17 +598,128 @@ static std::string icyTitle(const std::string& m)
     return s;
 }
 
+// Radio coupée (Wi-Fi, serveur) : on se rebranche au lieu de s'arrêter.
+static bool reconnect(Deck& d, std::string& err)
+{
+    LOG("lecteur: radio coupee, reconnexion");
+    closeFetch(d.f);
+    d.in.clear();
+    d.at = d.tag = 0;
+    d.have = 0;
+    d.ended = d.segment = d.hls = false;
+    d.segs.clear();
+    d.seq = -1;
+    d.ts = Ts();
+    if (d.aac) aacDecoder_Close(d.aac);
+    d.aac = nullptr;
+    d.codec = Deck::Unknown;
+    return open(d, err);
+}
+
+// Sons d'ambiance : du bruit filtré, sans fichier ni Internet.
+struct Synth {
+    int kind;  // 0 pluie, 1 vagues, 2 vent, 3 bruit blanc, 4 bruit brun, 5 cheminée
+    unsigned seed = 12345;
+    float low[2] = {0, 0}, slow[2] = {0, 0}, drop = 0, t = 0, gust = 0.5f, aim = 0.5f;
+    float noise()
+    {
+        seed = seed * 1664525u + 1013904223u;
+        return (int)seed / 2147483648.0f;
+    }
+    void fill(short* out, int frames, int rate)
+    {
+        for (int i = 0; i < frames; i++) {
+            t += 1.0f / rate;
+            if (t > 3600) t = 0;
+            if ((seed & 0x3FFF) == 0) aim = 0.25f + 0.75f * std::fabs(noise());
+            gust += (aim - gust) * 0.00004f;
+            if (kind == 0 && noise() > 0.9994f) drop = 0.5f * std::fabs(noise());
+            if (kind == 5 && noise() > 0.99965f) drop = std::fabs(noise());
+            drop *= kind == 5 ? 0.985f : 0.97f;
+            for (int c = 0; c < 2; c++) {
+                float n = noise(), v = 0;
+                low[c] += (n - low[c]) * (kind == 2 ? 0.03f + 0.05f * gust : 0.12f);
+                slow[c] = slow[c] * 0.996f + n * 0.03f;
+                switch (kind) {
+                case 0: v = (n - low[c]) * 0.16f + low[c] * 0.35f + drop * n * 0.5f; break;
+                case 1: {
+                    float w = 0.5f + 0.5f * std::sin(t * 0.55f + c * 0.3f);
+                    v = low[c] * (0.12f + 0.9f * w * w * w) + slow[c] * 0.5f;
+                    break;
+                }
+                case 2: v = low[c] * (0.3f + 1.6f * gust); break;
+                case 3: v = n * 0.16f; break;
+                case 4: v = slow[c] * 1.1f; break;
+                case 5: v = slow[c] * 0.55f + drop * n * 0.7f; break;
+                }
+                out[i * 2 + c] = (short)(std::fmax(-1, std::fmin(1, v)) * 26000);
+            }
+        }
+    }
+};
+
+static void playSynth(const Track& t)
+{
+    static const char* K[] = {"pluie", "vagues", "vent", "blanc", "brun", "feu"};
+    Synth s;
+    s.kind = 0;
+    for (int i = 0; i < 6; i++)
+        if (t.url == std::string("synth:") + K[i]) s.kind = i;
+    static short pcm[2048];
+    long long frames = 0;
+    bool paused = false, full = false;
+    while (!stopped()) {
+        if (s_pause != paused) sink::pause(paused = s_pause);
+        if (!paused) {
+            if (!full) s.fill(pcm, 1024, 32000);
+            full = !sink::write(pcm, 1024, 32000, 2);
+            if (!full) frames += 1024;
+        }
+        if (paused || full) platform::sleepMs(paused ? 30 : 8);
+        Guard g;
+        s_info.state = paused ? Paused : Playing;
+        s_info.posMs = std::max(0LL, frames * 1000 / 32000 - sink::bufferedMs());
+    }
+}
+
 static void playTrack(const Track& t)
 {
+    if (t.origin == Ambience) {
+        if (sink::ready()) return playSynth(t);
+        return emit(Event::Failed, t, 0, "il manque le fichier dspfirm.cdc (lance DSP1 une fois)");
+    }
     Deck* d = new Deck;
     d->t = t;
     std::string err;
     bool ok = false, paused = false;
     if (!sink::ready()) err = "il manque le fichier dspfirm.cdc (lance DSP1 une fois)";
     else ok = open(*d, err);
-    long long pos = 0, starve = platform::nowMs();
+    long long pos = 0, starve = platform::nowMs(), lastTry = 0;
+    int tries = 0;
+    auto retry = [&]() {  // 6 essais, de plus en plus espacés ; remis à zéro après une minute sans souci
+        if (t.origin != Radio || !d->started) return false;
+        if (platform::nowMs() - lastTry > 60000) tries = 0;
+        while (tries < 6 && !stopped()) {
+            for (int i = 0; i < 10 * (1 + 2 * tries) && !stopped(); i++) platform::sleepMs(100);
+            tries++;
+            lastTry = platform::nowMs();
+            std::string e;
+            if (!stopped() && reconnect(*d, e)) {
+                starve = platform::nowMs();
+                return true;
+            }
+        }
+        return false;
+    };
     d->skip = -1;
     while (ok && !stopped()) {
+        int want = s_seek.exchange(-1);
+        if (want >= 0 && canSeek(*d)) {
+            if (!(ok = jump(*d, want, err))) break;
+            starve = platform::nowMs();
+            Guard g;
+            s_info.posMs = want;
+        }
         if (s_pause != paused) {
             paused = s_pause;
             sink::pause(paused);
@@ -523,15 +733,20 @@ static void playTrack(const Track& t)
         }
         if (!(ok = fill(*d, err))) break;
         if (!d->have) {
+            const size_t before = d->at;
             int r = decode(*d);
-            if (r == -2) break;  // fin normale
+            if (r == -2) {  // fin du morceau ; une radio, elle, ne finit jamais
+                if (retry()) continue;
+                break;
+            }
             if (r == -1) {
                 err = "format audio non pris en charge";
                 ok = false;
                 break;
             }
             if (r == 0) {
-                if (platform::nowMs() - starve > 25000) {
+                if (platform::nowMs() - starve > (t.origin == Radio ? 12000 : 25000)) {
+                    if (retry()) continue;
                     err = "le flux s'est arrêté";
                     ok = false;
                 }
@@ -539,7 +754,12 @@ static void playTrack(const Track& t)
                 continue;
             }
             starve = platform::nowMs();
-            if (r == 2) continue;
+            if (r == 2) {
+                d->used += d->at - before;
+                continue;
+            }
+            measure(*d, d->in.substr(before, std::min(d->at - before, (size_t)400)), d->kbps);
+            d->used += d->at - before;
             if (d->skip < 0) d->skip = t.offsetMs * d->rate / 1000;
             if (d->skip >= d->have) {  // reprise au milieu d'un morceau
                 d->skip -= d->have;
@@ -566,7 +786,11 @@ static void playTrack(const Track& t)
         }
         Guard g;
         s_info.state = d->started ? Playing : Loading;
-        s_info.posMs = pos;
+        if (s_seek < 0) s_info.posMs = pos;
+        s_info.lenMs = d->lenMs;
+        s_info.seekable = canSeek(*d);
+        s_info.tagTitle = d->tagTitle;
+        s_info.tagArtist = d->tagArtist;
         if (!d->f.icy.empty() && !d->f.icyMeta) s_info.live = icyTitle(d->f.icy);
     }
     if (!stopped() && ok)
@@ -594,6 +818,7 @@ static void run(void*)
                 s_queue.pop_front();
                 have = true;
                 s_pause = false;
+                s_seek = -1;
                 s_info = Info();
                 s_info.state = Loading;
                 s_info.track = t;
@@ -610,7 +835,7 @@ static void run(void*)
 static platform::Thread* s_thread = nullptr;
 bool init()
 {
-    s_thread = platform::startThread(run, 160 * 1024, true);
+    s_thread = platform::startThread(run, 160 * 1024, platform::Sound);
     return s_thread != nullptr;
 }
 void shutdown()
@@ -638,6 +863,7 @@ void clearQueue()
     s_queue.clear();
 }
 void pause(bool on) { s_pause = on; }
+void seek(long long ms) { s_seek = (int)std::max(0LL, ms); }
 void stop()
 {
     Guard g;

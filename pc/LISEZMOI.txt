@@ -1,0 +1,28 @@
+ALXamz pour PC (non officiel)
+
+PREMIERE UTILISATION
+1. Sur la 3DS, ouvre ALXamz et appuie sur SELECT. Laisse le QR code affiche.
+2. Sur le PC, lance ALXamz.exe et choisis « Importer les comptes de ma 3DS ».
+3. Tape le code a 8 caracteres affiche sur la 3DS.
+Les deux appareils doivent etre sur le meme reseau. Ensuite, le PC marche sans la 3DS.
+
+Si Windows affiche « Windows a protege votre PC » : l'application n'est pas signee.
+Clique sur Informations complementaires, puis Executer quand meme.
+Si le pare-feu demande une autorisation, accepte seulement les reseaux prives.
+
+TOUCHES
+Ecris directement, puis Entree : envoyer a Alexa
+Espace (maintenu, champ vide) : parler
+Echap : arreter, fermer, retour
+Ctrl + P : lecture / pause
+Fleches haut et bas : defilement
+Ctrl + fleches gauche et droite : reculer ou avancer de 10 s
+F5 : se reconnecter
+F2 : connexion et cle vocale
+Ctrl + Alt + Espace : parler depuis n'importe quel programme
+Clic droit sur un raccourci : le modifier
+Bouton lateral de la souris : retour
+
+DONNEES
+Tout est dans %APPDATA%\ALXamz. Le dossier « comptes » donne acces a tes comptes
+Amazon : ne le partage jamais. En cas de souci, envoie seulement log.txt.

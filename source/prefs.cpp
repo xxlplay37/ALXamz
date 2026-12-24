@@ -15,6 +15,11 @@ static void each(P& p, F f)
     f("theme_clair", p.light, 1);
     f("couleur", p.accent, 4);
     f("ecran_repos", p.dim, 1);
+    f("fiches", p.cards, 1);
+    f("photos", p.photos, 1);
+    f("choix_compte", p.pick, 2);
+    f("compte", p.account, 99);
+    f("langue", p.lang, 5);
 }
 void Prefs::load()
 {
